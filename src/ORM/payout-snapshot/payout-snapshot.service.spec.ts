@@ -469,4 +469,75 @@ describe('PayoutSnapshotService', () => {
 
         await expect(service.getLatestExpectedPayoutForAddress(ADDRESS_A)).resolves.toBeNull();
     });
+
+    it('reads founder fee env vars and persists both fee outputs', async () => {
+        const company = 'bc1q7yx4d3xspf4xvssmsm4prf4mg2slkv8jtkc5l6';
+        const founder = 'bc1q99n3pu025yyu0jlywpmwzalyhm36tg5u37w20d';
+        process.env.PAYOUT_FEE_ADDRESS = company;
+        process.env.PAYOUT_FEE_PERCENT = '0.90';
+        process.env.PAYOUT_FOUNDER_FEE_ADDRESS = founder;
+        process.env.PAYOUT_FOUNDER_FEE_PERCENT = '0.20';
+        service = new PayoutSnapshotService(dataSource as unknown as DataSource);
+
+        manager.query
+            .mockResolvedValueOnce([{
+                startBatchId: '10',
+                endBatchId: '12',
+                windowStartShareIndex: '1000',
+                windowEndShareIndex: '2000',
+                totalCreditedDifficulty: '100',
+                totalAcceptedShareCount: '5',
+            }])
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([
+                { address: ADDRESS_A, creditedDifficulty: 100, acceptedShareCount: 5 },
+            ])
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([{ id: '77' }])
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([{
+                id: '77',
+                method: 'pplns',
+                blockHeight: 900000,
+                coinbaseValueSats: '312500000',
+                windowStartShareIndex: '1000',
+                windowEndShareIndex: '2000',
+                totalCreditedDifficulty: 100,
+                totalAcceptedShareCount: '5',
+                eligibleAddressCount: 1,
+                includedOutputCount: 3,
+                distributedSats: '312500000',
+                unallocatedRemainderSats: '0',
+            }])
+            .mockResolvedValueOnce([
+                { address: company, payoutSats: '2187500' },
+                { address: founder, payoutSats: '625000' },
+                { address: ADDRESS_A, payoutSats: '309687500' },
+            ]);
+
+        await service.createSnapshotForTemplate({
+            blockHeight: 900000,
+            coinbaseValueSats: 312_500_000,
+            networkDifficulty: 25,
+        });
+
+        const snapshotInsert = manager.query.mock.calls.find(([sql]) => (
+            sql.includes('INSERT INTO "payout_snapshot"')
+        ));
+        expect(snapshotInsert).toBeDefined();
+        expect(snapshotInsert[1][7]).toBe(company);
+        expect(snapshotInsert[1][8]).toBe('2812500');
+
+        const entryInsert = manager.query.mock.calls.find(([sql]) => (
+            sql.includes('INSERT INTO "payout_snapshot_entry"')
+        ));
+        expect(entryInsert).toBeDefined();
+        const addresses: string[] = entryInsert[1][2];
+        const payoutSats: number[] = entryInsert[1][7];
+        expect(addresses).toEqual(expect.arrayContaining([company, founder, ADDRESS_A]));
+        expect(new Set(addresses).size).toBe(addresses.length);
+        expect(payoutSats[addresses.indexOf(company)]).toBe(2_187_500);
+        expect(payoutSats[addresses.indexOf(founder)]).toBe(625_000);
+        expect(payoutSats[addresses.indexOf(ADDRESS_A)]).toBe(309_687_500);
+    });
 });

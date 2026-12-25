@@ -44,6 +44,9 @@ export interface PayoutDistributionInput {
     coinbaseValueSats: number;
     feeAddress?: string;
     feePercent: number;
+    /** Optional share of the total fee, never added on top of feePercent. */
+    founderFeeAddress?: string;
+    founderFeePercent?: number;
     minOutputSats: number;
     coinbaseWeightBudget: number;
 }
@@ -93,9 +96,35 @@ export function buildPayoutDistribution(input: PayoutDistributionInput): PayoutD
         ? input.feePercent
         : 0;
     const feeAddress = input.feeAddress?.trim() ?? '';
-    const wantedFeeSats = Math.floor((feePercent / 100) * coinbaseValueSats);
+    const founderFeeAddress = input.founderFeeAddress?.trim() ?? '';
+    const requestedFounderFeePercent = Number.isFinite(input.founderFeePercent) && (input.founderFeePercent ?? 0) > 0
+        ? input.founderFeePercent ?? 0
+        : 0;
+    // Founder/dev cut is a slice of the single total fee, never an extra fee.
+    const founderFeePercent = Math.min(requestedFounderFeePercent, feePercent);
+    const wantedFeeSats = satsForPercent(coinbaseValueSats, feePercent);
     const feeSats = feeAddress.length > 0 && wantedFeeSats >= minOutputSats ? wantedFeeSats : 0;
     const minerRewardSats = coinbaseValueSats - feeSats;
+
+    let founderFeeSats = 0;
+    let companyFeeSats = feeSats;
+    if (feeSats > 0 && founderFeeAddress.length > 0 && founderFeePercent > 0) {
+        if (founderFeeAddress === feeAddress) {
+            founderFeeSats = 0;
+            companyFeeSats = feeSats;
+        } else {
+            const wantedFounder = Math.min(feeSats, satsForPercent(coinbaseValueSats, founderFeePercent));
+            const remCompany = feeSats - wantedFounder;
+            if (wantedFounder >= minOutputSats && remCompany >= minOutputSats) {
+                founderFeeSats = wantedFounder;
+                companyFeeSats = remCompany;
+            } else if (remCompany < minOutputSats) {
+                founderFeeSats = feeSats;
+                companyFeeSats = 0;
+            }
+            // else wantedFounder < minOutputSats: founder share rolls into companyFeeSats
+        }
+    }
 
     const workByAddress = new Map<string, { creditedDifficulty: number; acceptedShareCount: number }>();
     for (const work of input.addressWork) {
@@ -164,7 +193,8 @@ export function buildPayoutDistribution(input: PayoutDistributionInput): PayoutD
         });
     }
 
-    const feeWeight = feeSats > 0 ? outputWeightForAddress(feeAddress) : 0;
+    const feeWeight = (companyFeeSats > 0 ? outputWeightForAddress(feeAddress) : 0)
+        + (founderFeeSats > 0 ? outputWeightForAddress(founderFeeAddress) : 0);
     let usedWeight = COINBASE_BASE_WEIGHT + COINBASE_WITNESS_COMMITMENT_WEIGHT + feeWeight;
     const effectiveBudget = coinbaseWeightBudget - BUDGET_SAFETY_MARGIN_WEIGHT;
     allocatePayoutTargets(computations, minerRewardSats, totalCreditedDifficulty);
@@ -192,20 +222,22 @@ export function buildPayoutDistribution(input: PayoutDistributionInput): PayoutD
 
     redistributeUnfitMinerPayouts(computations, minerRewardSats);
 
-    const feeEntry = feeSats > 0
-        ? {
-            address: feeAddress,
-            creditedDifficulty: 0,
-            acceptedShareCount: 0,
-            payoutWeight: 0,
-            grossPayoutSats: feeSats,
-            payoutSats: feeSats,
-            balanceBeforeSats: 0,
-            balanceAfterSats: 0,
-            includedInCoinbase: true,
-            rank: 1,
-        }
-        : null;
+    const makeFeeEntry = (address: string, payoutSats: number) => ({
+        address,
+        creditedDifficulty: 0,
+        acceptedShareCount: 0,
+        payoutWeight: 0,
+        grossPayoutSats: payoutSats,
+        payoutSats,
+        balanceBeforeSats: 0,
+        balanceAfterSats: 0,
+        includedInCoinbase: true,
+        rank: 1,
+    });
+    const feeEntries = [
+        ...(companyFeeSats > 0 ? [makeFeeEntry(feeAddress, companyFeeSats)] : []),
+        ...(founderFeeSats > 0 ? [makeFeeEntry(founderFeeAddress, founderFeeSats)] : []),
+    ];
 
     const minerEntries = [...computations.values()]
         .filter(row => row.includedInCoinbase || row.balanceBeforeSats !== row.balanceAfterSats || row.balanceAfterSats !== 0)
@@ -228,9 +260,10 @@ export function buildPayoutDistribution(input: PayoutDistributionInput): PayoutD
             rank: 0,
         }));
 
-    const mergedEntries = feeEntry == null
-        ? minerEntries
-        : mergeFeeEntry(feeEntry, minerEntries);
+    let mergedEntries: Omit<PayoutDistributionEntry, 'rank'>[] = minerEntries;
+    for (const feeEntry of feeEntries) {
+        mergedEntries = mergeFeeEntry(feeEntry, mergedEntries);
+    }
     const entries = mergedEntries
         .map((entry, index) => ({ ...entry, rank: index + 1 }));
     const payoutOutputs = entries.filter(entry => entry.includedInCoinbase);
@@ -244,6 +277,24 @@ export function buildPayoutDistribution(input: PayoutDistributionInput): PayoutD
         unallocatedRemainderSats: coinbaseValueSats - distributedSats,
         feeSats,
     };
+}
+
+
+/** Percent to integer units: 1% = 10_000 units, 100% = 1_000_000 units. */
+function percentToUnits(percent: number): bigint {
+    if (!Number.isFinite(percent) || percent <= 0) {
+        return 0n;
+    }
+    return BigInt(Math.round(percent * 10_000));
+}
+
+/** Floor of (percent / 100) * coinbase, using integer math so exact percentages do not lose a sat. */
+function satsForPercent(coinbaseValueSats: number, percent: number): number {
+    const units = percentToUnits(percent);
+    if (units <= 0n || coinbaseValueSats <= 0) {
+        return 0;
+    }
+    return Number((BigInt(coinbaseValueSats) * units) / 1_000_000n);
 }
 
 function allocatePayoutTargets(
