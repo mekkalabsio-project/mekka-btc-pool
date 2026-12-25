@@ -1,3 +1,7 @@
+## MEKKALABS fork
+
+This is a modified AGPL-3.0 fork of benjamin-wilson/public-pool (`timescaledb` @ `bdf32b37f090c13fe993f5db090f675a6436a114`). See [MEKKALABS-NOTICE.md](MEKKALABS-NOTICE.md). Upstream license: [LICENSE.txt](LICENSE.txt).
+
 ## Description
 
 A Nestjs and Typescript Bitcoin stratum mining server.

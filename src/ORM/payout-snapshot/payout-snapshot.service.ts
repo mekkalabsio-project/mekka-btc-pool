@@ -77,6 +77,8 @@ export class PayoutSnapshotService {
     private readonly minOutputSats = this.readNonNegativeInt('PAYOUT_MIN_OUTPUT_SATS', DEFAULT_MIN_OUTPUT_SATS);
     private readonly feeAddress = process.env.PAYOUT_FEE_ADDRESS?.trim() ?? '';
     private readonly feePercent = this.readNonNegativeNumber('PAYOUT_FEE_PERCENT', 0);
+    private readonly founderFeeAddress = process.env.PAYOUT_FOUNDER_FEE_ADDRESS?.trim() ?? '';
+    private readonly founderFeePercent = this.readNonNegativeNumber('PAYOUT_FOUNDER_FEE_PERCENT', 0);
     private readonly coinbaseWeightBudget = this.readPositiveInt('PAYOUT_COINBASE_WEIGHT_BUDGET', DEFAULT_COINBASE_WEIGHT_BUDGET);
 
     constructor(
@@ -127,6 +129,8 @@ export class PayoutSnapshotService {
                 coinbaseValueSats: input.coinbaseValueSats,
                 feeAddress: this.feeAddress,
                 feePercent: this.feePercent,
+                founderFeeAddress: this.founderFeeAddress,
+                founderFeePercent: this.founderFeePercent,
                 minOutputSats: this.minOutputSats,
                 coinbaseWeightBudget: this.coinbaseWeightBudget,
             });
