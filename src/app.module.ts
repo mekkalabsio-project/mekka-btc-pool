@@ -8,6 +8,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppController } from './app.controller';
 import { AddressController } from './controllers/address/address.controller';
 import { ClientController } from './controllers/client/client.controller';
+import { LeaderboardModule } from './controllers/leaderboard/leaderboard.module';
 import { BitcoinAddressValidator } from './models/validators/bitcoin-address.validator';
 import { UserAgentReportModule } from './ORM/_views/user-agent-report/user-agent-report.module';
 import { AddressSettingsModule } from './ORM/address-settings/address-settings.module';
@@ -48,7 +49,8 @@ const ORMModules = [
     RpcBlocksModule,
     UserAgentReportModule,
     ShareAccountingModule,
-    PayoutSnapshotModule
+    PayoutSnapshotModule,
+    LeaderboardModule
 ]
 
 @Module({
