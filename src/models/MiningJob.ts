@@ -94,6 +94,10 @@ export class MiningJob {
 
         // Build the script with the extranonce placeholder at the very end.
         this.coinbaseTransaction.ins[0].script = Buffer.concat([blockHeightPrefix, extra, padding]);
+        const scriptSigLength = this.coinbaseTransaction.ins[0].script.length;
+        if (scriptSigLength < 2 || scriptSigLength > 100) {
+            throw new Error('Coinbase scriptSig length ' + scriptSigLength + ' is outside the consensus range 2..100');
+        }
 
         this.coinbaseTransaction.addOutput(bitcoinjs.script.compile([bitcoinjs.opcodes.OP_RETURN, Buffer.concat([segwitMagicBits, jobTemplate.block.witnessCommit])]), 0);
 

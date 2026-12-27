@@ -6,7 +6,17 @@ import { IsBitcoinAddress } from '../validators/bitcoin-address.validator';
 import { StratumBaseMessage } from './StratumBaseMessage';
 import { MAX_STRATUM_DIFFICULTY } from './SuggestDifficultyMessage';
 
+// Some miners append #xnsub to the username or password to advertise
+// support for mining.set_extranonce. It is a protocol flag, not part of the payout identity.
+function stripExtranonceFlag(value: string): string {
+    return value.replace(/#xnsub(?=$|[#,&])/gi, '');
+}
+
 export class AuthorizationMessage extends StratumBaseMessage {
+    public get extranonceSubscription(): boolean {
+        return [this.params?.[0], this.params?.[1]].some(value =>
+            typeof value === 'string' && /#xnsub(?=$|[#,&])/i.test(value));
+    }
 
     @IsArray()
     @ArrayMinSize(1)
@@ -16,7 +26,7 @@ export class AuthorizationMessage extends StratumBaseMessage {
     @Expose()
     @IsString()
     @Transform(({ value, key, obj, type }) => {
-        return obj.params[0].split('.')[0];
+        return stripExtranonceFlag(obj.params[0]).split('.')[0];
     })
     @IsBitcoinAddress()
     public address: string;
@@ -25,7 +35,7 @@ export class AuthorizationMessage extends StratumBaseMessage {
     @IsString()
     @MaxLength(64)
     @Transform(({ value, key, obj, type }) => {
-        const workerName = obj.params[0].split('.')[1];
+        const workerName = stripExtranonceFlag(obj.params[0]).split('.')[1];
         if (workerName == null) {
             return 'worker';
         }

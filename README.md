@@ -288,3 +288,7 @@ and full blocks through BIP23 proposal mode:
 $ RUN_BITCOIN_REGTEST_INTEGRATION=true \
   npm run test:integration -- bitcoin-regtest-proposal
 ```
+
+## Rental hashpower
+
+Optional high-difficulty Stratum V1 listeners for rented hashpower are documented in [docs-rental-hashpower.md](docs-rental-hashpower.md).
