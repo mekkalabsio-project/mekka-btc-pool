@@ -36,7 +36,15 @@ import { ConfigurationMessage } from './stratum-messages/ConfigurationMessage';
 import { MiningSubmitMessage } from './stratum-messages/MiningSubmitMessage';
 import { StratumErrorMessage } from './stratum-messages/StratumErrorMessage';
 import { SubscriptionMessage } from './stratum-messages/SubscriptionMessage';
-import { EXTRANONCE1_SIZE_BYTES } from './stratum.constants';
+import { EXTRANONCE1_SIZE_BYTES, EXTRANONCE2_SIZE_BYTES } from './stratum.constants';
+import {
+    clampRentalDifficulty,
+    RENTAL_DIFFICULTY_GRACE_MS,
+    RentalDifficultyConfig,
+    RentalTokenBucket,
+    RentalVardiff,
+    rentalWorkerMessageBucket,
+} from './rental-stratum';
 import { SuggestDifficulty } from './stratum-messages/SuggestDifficultyMessage';
 import { StratumV1ClientStatistics } from './StratumV1ClientStatistics';
 
@@ -101,6 +109,13 @@ export class StratumV1Client {
 
     private miningSubmissionHashes = new Map<string, SubmissionDedupEntry>();
 
+    private extranonceSubscribed = false;
+    private updatedExtraNonce1: string | null = null;
+    private previousExtraNonces: { value: string; expiresAt: number }[] = [];
+    private readonly rentalVardiff: RentalVardiff;
+    private readonly rentalMessageBucket: RentalTokenBucket;
+    private rentalPreviousDifficulties: { difficulty: number; target: Buffer; expiresAt: number }[] = [];
+
     constructor(
         public readonly socket: Socket,
         private readonly stratumV1JobsService: StratumV1JobsService,
@@ -115,7 +130,14 @@ export class StratumV1Client {
         private readonly payoutSnapshotService?: PayoutSnapshotService,
         private readonly accountingProtocol: 'sv1' | 'sv1_tls' = 'sv1',
         private readonly payoutMode: PayoutMode = 'solo',
+        private readonly rentalConfig?: RentalDifficultyConfig,
     ) {
+        if (this.rentalConfig != null) {
+            this.sessionDifficulty = this.rentalConfig.startDifficulty;
+            this.sessionDifficultyTarget = DifficultyUtils.difficultyToTarget(this.sessionDifficulty);
+            this.rentalVardiff = new RentalVardiff(this.rentalConfig);
+            this.rentalMessageBucket = new RentalTokenBucket(200, 40);
+        }
 
         this.socketDataHandler = (data: Buffer) => {
             void this.handleSocketData(data);
@@ -172,6 +194,14 @@ export class StratumV1Client {
         for (const m of lines.filter(l => l.length > 0)) {
             if (this.connectionClosed || this.socket.destroyed || this.socket.writableEnded) {
                 break;
+            }
+            // Bound rental traffic before JSON parsing, validation, hashing, or accounting.
+            if (this.rentalConfig != null
+                && (!this.rentalMessageBucket.take() || !rentalWorkerMessageBucket.take())) {
+                this.buffer = '';
+                this.logValidationError('Rental Stratum message rate exceeded; disconnecting client', []);
+                this.closeSocket();
+                return;
             }
             try {
                 await this.handleMessage(m);
@@ -268,6 +298,9 @@ export class StratumV1Client {
 
                 if (errors.length === 0) {
                     this.clientConfiguration = configurationMessage;
+                    if (configurationMessage.requestsExtranonceSubscription()) {
+                        this.extranonceSubscribed = true;
+                    }
                     //const response = this.buildSubscriptionResponse(configurationMessage.id);
                     const success = await this.write(JSON.stringify(this.clientConfiguration.response()) + '\n');
                     if (!success) {
@@ -290,6 +323,25 @@ export class StratumV1Client {
 
                 break;
             }
+            case eRequestMethod.EXTRANONCE_SUBSCRIBE: {
+                const id = parsedMessage.id;
+                const params = parsedMessage.params;
+                const validId = typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
+                const validParams = params == null || (Array.isArray(params) && params.length === 0);
+                if (!validId || !validParams) {
+                    await this.write(new StratumErrorMessage(
+                        validId ? id : null,
+                        eStratumErrorCode.OtherUnknown,
+                        'Extranonce subscription validation error',
+                    ).response());
+                    break;
+                }
+                this.extranonceSubscribed = true;
+                if (!await this.write(JSON.stringify({ id, result: true, error: null }) + '\n')) {
+                    return;
+                }
+                break;
+            }
             case eRequestMethod.AUTHORIZE: {
 
                 const authorizationMessage = plainToInstance(
@@ -306,8 +358,13 @@ export class StratumV1Client {
 
                 if (errors.length === 0) {
                     this.clientAuthorization = authorizationMessage;
+                    if (authorizationMessage.extranonceSubscription === true) {
+                        this.extranonceSubscribed = true;
+                    }
                     if (this.clientSuggestedDifficulty == null && this.clientAuthorization.startingDiff != null && this.clientAuthorization.startingDiff > this.sessionDifficulty) {
-                        this.sessionDifficulty = this.clientAuthorization.startingDiff;
+                        this.sessionDifficulty = this.rentalConfig != null
+                            ? clampRentalDifficulty(this.clientAuthorization.startingDiff, this.rentalConfig)
+                            : this.clientAuthorization.startingDiff;
                         this.sessionDifficultyTarget = DifficultyUtils.difficultyToTarget(this.sessionDifficulty);
                     }
                     const success = await this.write(JSON.stringify(this.clientAuthorization.response()) + '\n');
@@ -350,6 +407,9 @@ export class StratumV1Client {
 
                     this.clientSuggestedDifficulty = suggestDifficultyMessage;
                     this.sessionDifficulty = this.clampDifficulty(suggestDifficultyMessage.suggestedDifficulty);
+                    if (this.rentalVardiff != null) {
+                        this.rentalVardiff.reset();
+                    }
                     this.sessionDifficultyTarget = DifficultyUtils.difficultyToTarget(this.sessionDifficulty);
                     const success = await this.write(JSON.stringify(this.clientSuggestedDifficulty.response(this.sessionDifficulty)) + '\n');
                     if (!success) {
@@ -454,6 +514,7 @@ export class StratumV1Client {
 
         await this.ensureClientEntity();
         this.stratumInitialized = true;
+        this.rentalVardiff?.reset();
         const latestJobTemplate = await this.getLatestPayoutJobTemplate();
         this.broadcastMiningJob(latestJobTemplate);
         const latestPrestage = this.stratumV1JobsService.getLatestPrestageJobTemplate(this.payoutMode);
@@ -725,16 +786,45 @@ export class StratumV1Client {
             return false;
         }
 
+        let usedExtraNonce1 = this.getMiningExtraNonce1();
         const header = job.buildHeaderBuffer(
             jobTemplate,
             effectiveVersionBits,
             nonce,
-            this.extraNonceAndSessionId,
+            usedExtraNonce1,
             submission.extraNonce2,
             timestamp,
             VERSION_ROLLING_MASK,
         );
-        const { submissionDifficulty, hashBuffer } = this.calculateDifficulty(header);
+        let { submissionDifficulty, hashBuffer } = this.calculateDifficulty(header);
+        if (this.previousExtraNonces.length > 0) {
+            const now = Date.now();
+            this.previousExtraNonces = this.previousExtraNonces.filter(entry => entry.expiresAt >= now);
+            const acceptable = (hash: Buffer) =>
+                DifficultyUtils.meetsTarget(hash, this.sessionDifficultyTarget)
+                || DifficultyUtils.meetsCompactTarget(hash, jobTemplate.block.bits)
+                || this.getRentalGraceDifficulty(hash, now) != null;
+            if (!acceptable(hashBuffer)) {
+                for (const previous of [...this.previousExtraNonces].reverse()) {
+                    const previousHeader = job.buildHeaderBuffer(
+                        jobTemplate,
+                        effectiveVersionBits,
+                        nonce,
+                        previous.value,
+                        submission.extraNonce2,
+                        timestamp,
+                        VERSION_ROLLING_MASK,
+                    );
+                    const previousResult = this.calculateDifficulty(previousHeader);
+                    if (acceptable(previousResult.hashBuffer)) {
+                        usedExtraNonce1 = previous.value;
+                        submissionDifficulty = previousResult.submissionDifficulty;
+                        hashBuffer = previousResult.hashBuffer;
+                        break;
+                    }
+                }
+            }
+        }
         const submissionHash = hashBuffer.toString('hex');
         if (this.isDuplicateSubmission(submissionHash)) {
             await this.writeSubmissionError(
@@ -761,7 +851,10 @@ export class StratumV1Client {
         }
 
         const meetsSessionTarget = DifficultyUtils.meetsTarget(hashBuffer, this.sessionDifficultyTarget);
-        if (status === 'current' && !isBlockCandidate && !meetsSessionTarget) {
+        const graceDifficulty = !meetsSessionTarget && this.rentalConfig != null
+            ? this.getRentalGraceDifficulty(hashBuffer, Date.now())
+            : null;
+        if (status === 'current' && !isBlockCandidate && !meetsSessionTarget && graceDifficulty == null) {
             await this.writeSubmissionError(
                 submission,
                 eStratumErrorCode.LowDifficultyShare,
@@ -769,9 +862,11 @@ export class StratumV1Client {
             );
             return false;
         }
-        const creditedDifficulty = isBlockCandidate && !meetsSessionTarget
-            ? Math.min(this.sessionDifficulty, submissionDifficulty)
-            : this.sessionDifficulty;
+        const creditedDifficulty = graceDifficulty != null
+            ? graceDifficulty
+            : isBlockCandidate && !meetsSessionTarget
+                ? Math.min(this.sessionDifficulty, submissionDifficulty)
+                : this.sessionDifficulty;
         if (!this.rememberSubmission(submissionHash, job.jobId)) {
             await this.writeSubmissionError(
                 submission,
@@ -791,6 +886,7 @@ export class StratumV1Client {
                 effectiveVersionBits,
                 nonce,
                 timestamp,
+                usedExtraNonce1,
             );
             if (!this.isSuccessfulBlockSubmission(blockSubmissionResult)) {
                 await this.writeSubmissionError(
@@ -811,6 +907,7 @@ export class StratumV1Client {
                     effectiveVersionBits,
                     nonce,
                     timestamp,
+                    usedExtraNonce1,
                 );
             }
             const success = await this.write(JSON.stringify(submission.response()) + '\n');
@@ -849,6 +946,18 @@ export class StratumV1Client {
                 console.log(e);
             }
 
+            if (this.rentalVardiff != null && !this.connectionClosed) {
+                const nextDifficulty = this.rentalVardiff.recordShare(creditedDifficulty, this.sessionDifficulty);
+                if (nextDifficulty != null) {
+                    try {
+                        await this.applyRentalDifficulty(nextDifficulty);
+                    } catch (error) {
+                        console.error('Rental Stratum difficulty update failed; closing client connection', error);
+                        this.closeSocket();
+                    }
+                }
+            }
+
             if (submissionDifficulty > this.clientEntity.bestDifficulty) {
                 await this.clientService.updateBestDifficultyIfHigher(this.clientEntity.id, submissionDifficulty);
                 this.clientEntity.bestDifficulty = submissionDifficulty;
@@ -868,13 +977,14 @@ export class StratumV1Client {
         versionBits: number,
         nonce: number,
         timestamp: number,
+        extraNonce1?: string,
     ): Promise<string> {
         console.log('!!! BLOCK FOUND !!!');
         const updatedJobBlock = job.copyAndUpdateBlock(
             jobTemplate,
             versionBits,
             nonce,
-            this.extraNonceAndSessionId,
+            extraNonce1 ?? this.getMiningExtraNonce1(),
             submission.extraNonce2,
             timestamp,
             VERSION_ROLLING_MASK,
@@ -927,7 +1037,117 @@ export class StratumV1Client {
         ).response());
     }
 
+    private getMiningExtraNonce1(): string {
+        return this.updatedExtraNonce1 ?? this.extraNonceAndSessionId;
+    }
+
+    private async sendRefreshedRentalOrExtranonceJob(clearJobs: boolean): Promise<void> {
+        const jobTemplate = await this.getLatestPayoutJobTemplate();
+        const nextTimestamp = Math.max(
+            jobTemplate.block.timestamp,
+            Math.floor(Date.now() / 1000),
+            (this.lastSentMiningJobTimestamp ?? 0) + 1
+        );
+        this.broadcastMiningJob({
+            ...jobTemplate,
+            block: Object.assign(new bitcoinjs.Block(), jobTemplate.block, {
+                timestamp: nextTimestamp
+            }),
+            blockData: { ...jobTemplate.blockData, clearJobs }
+        }, true);
+    }
+
+    /**
+     * Change extranonce1 only for clients that explicitly subscribed.
+     * The pool never rotates extranonces automatically: Braiins Hashpower
+     * requires a stable extranonce1 for the lifetime of a session.
+     */
+    public async updateExtraNonce1(nextExtraNonce1: string): Promise<boolean> {
+        if (!this.extranonceSubscribed || !this.isReadyForMiningJobs()) {
+            return false;
+        }
+        if (typeof nextExtraNonce1 !== 'string'
+            || nextExtraNonce1.length !== EXTRANONCE1_SIZE_BYTES * 2
+            || !/^[0-9a-fA-F]+$/.test(nextExtraNonce1)) {
+            throw new Error('Invalid extranonce1 update');
+        }
+        const next = nextExtraNonce1.toLowerCase();
+        const current = this.getMiningExtraNonce1();
+        if (next === current.toLowerCase()) {
+            return false;
+        }
+        const now = Date.now();
+        this.previousExtraNonces = this.previousExtraNonces
+            .filter(entry => entry.expiresAt >= now)
+            .slice(-3);
+        this.previousExtraNonces.push({ value: current, expiresAt: now + RENTAL_DIFFICULTY_GRACE_MS });
+        this.updatedExtraNonce1 = next;
+        const sent = await this.write(JSON.stringify({
+            id: null,
+            method: 'mining.set_extranonce',
+            params: [next, EXTRANONCE2_SIZE_BYTES],
+        }) + '\n');
+        if (!sent) {
+            return false;
+        }
+        await this.sendRefreshedRentalOrExtranonceJob(true);
+        return true;
+    }
+
+    private getRentalGraceDifficulty(hash: Buffer, now: number): number | null {
+        if (this.rentalConfig == null || this.rentalPreviousDifficulties.length === 0) {
+            return null;
+        }
+        this.rentalPreviousDifficulties = this.rentalPreviousDifficulties
+            .filter(entry => entry.expiresAt >= now);
+        let best: number | null = null;
+        for (const previous of this.rentalPreviousDifficulties) {
+            if (previous.difficulty < this.sessionDifficulty
+                && DifficultyUtils.meetsTarget(hash, previous.target)
+                && (best == null || previous.difficulty > best)) {
+                best = previous.difficulty;
+            }
+        }
+        return best;
+    }
+
+    private async applyRentalDifficulty(targetDiff: number): Promise<void> {
+        const next = clampRentalDifficulty(targetDiff, this.rentalConfig);
+        if (next === this.sessionDifficulty || this.connectionClosed) {
+            return;
+        }
+        const now = Date.now();
+        this.rentalPreviousDifficulties = this.rentalPreviousDifficulties
+            .filter(entry => entry.expiresAt >= now)
+            .slice(-7);
+        if (next > this.sessionDifficulty) {
+            this.rentalPreviousDifficulties.push({
+                difficulty: this.sessionDifficulty,
+                target: this.sessionDifficultyTarget,
+                expiresAt: now + RENTAL_DIFFICULTY_GRACE_MS,
+            });
+        }
+        this.sessionDifficulty = next;
+        this.sessionDifficultyTarget = DifficultyUtils.difficultyToTarget(next);
+        this.rentalVardiff.reset(now);
+        await this.write(JSON.stringify({
+            id: null,
+            method: eResponseMethod.SET_DIFFICULTY,
+            params: [next],
+        }) + '\n');
+        // Difficulty applies to the following job. Avoid invalidating in-flight
+        // rental work with another clean_jobs=true notification.
+        await this.sendRefreshedRentalOrExtranonceJob(false);
+    }
+
     private async checkDifficulty() {
+        if (this.rentalVardiff != null) {
+            const decreased = this.rentalVardiff.checkDecrease(this.sessionDifficulty);
+            if (decreased != null) {
+                await this.applyRentalDifficulty(decreased);
+            }
+            return;
+        }
         const targetDiff = this.clampDifficulty(this.statistics.getSuggestedDifficulty(this.sessionDifficulty));
         if (targetDiff == null) {
             return;
@@ -1147,10 +1367,16 @@ export class StratumV1Client {
         if (difficulty == null || !Number.isFinite(difficulty)) {
             return null;
         }
+        if (this.rentalConfig != null) {
+            return clampRentalDifficulty(difficulty, this.rentalConfig);
+        }
         return Math.max(difficulty, this.getMinimumDifficulty());
     }
 
     private getMinimumDifficulty(): number {
+        if (this.rentalConfig != null) {
+            return this.rentalConfig.minDifficulty;
+        }
         return this.getConfiguredMinimumDifficulty() ?? DEFAULT_MIN_DIFFICULTY;
     }
 

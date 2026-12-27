@@ -1,0 +1,12 @@
+# Optional overlay for dedicated rental Stratum listeners.
+# Use only after approving publication of these ports:
+#   docker compose -f docker-compose.yml -f docker-compose.rental.yml up -d public-pool
+# Enable the same ports in the pool environment (see .env.example).
+services:
+  public-pool:
+    ports:
+      - "0.0.0.0:${RENTAL_SOLO_STRATUM_PORT:-3343}:${RENTAL_SOLO_STRATUM_PORT:-3343}/tcp"
+      - "0.0.0.0:${RENTAL_PPLNS_STRATUM_PORT:-3342}:${RENTAL_PPLNS_STRATUM_PORT:-3342}/tcp"
+    environment:
+      RENTAL_SOLO_STRATUM_PORT: ${RENTAL_SOLO_STRATUM_PORT:-3343}
+      RENTAL_PPLNS_STRATUM_PORT: ${RENTAL_PPLNS_STRATUM_PORT:-3342}

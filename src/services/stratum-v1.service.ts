@@ -19,6 +19,7 @@ import { Sv1PrestageActivation } from './redis-messaging.service';
 import { StratumV1JobsService } from './stratum-v1-jobs.service';
 import { StratumV2Service } from './stratum-v2.service';
 import { parsePayoutModePorts, PayoutMode } from '../types/payout-mode';
+import { parseRentalListeners, RentalDifficultyConfig } from '../models/rental-stratum';
 
 import { readFileSync } from 'fs';
 import { TlsOptions, TLSSocket, createServer } from 'tls';
@@ -30,6 +31,7 @@ interface StratumListenerState {
     payoutMode: PayoutMode;
     server: Server | null;
     paused: boolean;
+    rentalConfig?: RentalDifficultyConfig;
 }
 
 const DEFAULT_BACKPRESSURE_CHECK_INTERVAL_MS = 5000;
@@ -116,6 +118,9 @@ export class StratumV1Service implements OnModuleInit, OnModuleDestroy {
             error: error => console.error(`SV1 job prestage subscription failed: ${error.message}`),
         }) ?? null;
 
+        // Validate opt-in rental configuration immediately so conflicts fail at startup.
+        const rentalListeners = parseRentalListeners(process.env);
+
         // wait for all the other processes to init for an even connection distribution 
         setTimeout(() => {
             parsePayoutModePorts(
@@ -124,6 +129,9 @@ export class StratumV1Service implements OnModuleInit, OnModuleDestroy {
             ).forEach(({ port, payoutMode }) => {
                 this.startSocketServer(port, payoutMode);
             });
+            for (const rental of rentalListeners) {
+                this.startSocketServer(rental.port, rental.payoutMode, rental.config);
+            }
             if (process.env.STRATUM_SECURE?.toLowerCase() === 'true') {
                 parsePayoutModePorts(
                     process.env.SECURE_STRATUM_PORTS,
@@ -161,19 +169,20 @@ export class StratumV1Service implements OnModuleInit, OnModuleDestroy {
         }
     }
 
-    private startSocketServer(port: number, payoutMode: PayoutMode) {
+    private startSocketServer(port: number, payoutMode: PayoutMode, rentalConfig?: RentalDifficultyConfig) {
         const listener: StratumListenerState = {
             port,
             secure: false,
             payoutMode,
             server: null,
-            paused: false
+            paused: false,
+            ...(rentalConfig != null ? { rentalConfig } : {}),
         };
         this.listeners.push(listener);
         this.listen(listener);
     }
 
-    private createSocketServer(payoutMode: PayoutMode): Server {
+    private createSocketServer(payoutMode: PayoutMode, rentalConfig?: RentalDifficultyConfig): Server {
         const server = new Server(async (socket: Socket) => {
             const sourceIp = this.reserveConnectionForIp(socket);
             if (sourceIp == null) {
@@ -251,12 +260,16 @@ export class StratumV1Service implements OnModuleInit, OnModuleDestroy {
                 try {
                     protocol = this.detectProtocol(firstChunk);
                     if (protocol === 'v1') {
-                        client = this.createV1Client(socket, 'sv1', payoutMode);
+                        client = rentalConfig != null
+                            ? this.createV1Client(socket, 'sv1', payoutMode, rentalConfig)
+                            : this.createV1Client(socket, 'sv1', payoutMode);
                         socket.emit('data', firstChunk);
                         return;
                     }
 
-                    if (protocol === 'v2') {
+                    // Dedicated rental listeners are SV1-only so every connection
+                    // receives the rental difficulty policy.
+                    if (protocol === 'v2' && rentalConfig == null) {
                         await this.stratumV2Service.ensureInitialized();
                         client = this.stratumV2Service.createClient(socket, firstChunk, payoutMode);
                         return;
@@ -283,7 +296,7 @@ export class StratumV1Service implements OnModuleInit, OnModuleDestroy {
         return server;
     }
 
-    private createV1Client(socket: Socket, accountingProtocol: 'sv1' | 'sv1_tls', payoutMode: PayoutMode): StratumV1Client {
+    private createV1Client(socket: Socket, accountingProtocol: 'sv1' | 'sv1_tls', payoutMode: PayoutMode, rentalConfig?: RentalDifficultyConfig): StratumV1Client {
         const client = new StratumV1Client(
             socket,
             this.stratumV1JobsService,
@@ -298,6 +311,7 @@ export class StratumV1Service implements OnModuleInit, OnModuleDestroy {
             this.payoutSnapshotService,
             accountingProtocol,
             payoutMode,
+            rentalConfig,
         );
         this.clients.add(client);
         return client;
@@ -404,7 +418,11 @@ export class StratumV1Service implements OnModuleInit, OnModuleDestroy {
             return;
         }
 
-        const server = listener.secure ? this.createSecureSocketServer(listener.payoutMode) : this.createSocketServer(listener.payoutMode);
+        const server = listener.secure
+            ? this.createSecureSocketServer(listener.payoutMode)
+            : listener.rentalConfig != null
+                ? this.createSocketServer(listener.payoutMode, listener.rentalConfig)
+                : this.createSocketServer(listener.payoutMode);
         listener.server = server;
         listener.paused = false;
 
