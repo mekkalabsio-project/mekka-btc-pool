@@ -7,6 +7,12 @@ import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 
 import type { AddressObject } from '../../models/MiningJob';
+import {
+    buildPplnsBasePayoutInformation,
+    buildPplnsPayoutInformation,
+    canonicalPayoutAddress,
+    getFinderBonusPercent,
+} from './finder-bonus';
 import { PayoutMode } from '../../types/payout-mode';
 import {
     buildPayoutDistribution,
@@ -246,6 +252,7 @@ export class PayoutSnapshotService {
         blockHeight: number;
         blockSubmissionResult?: string | null;
         payoutMode?: PayoutMode;
+        finderAddress?: string;
     }): Promise<PayoutFinalizationResult> {
         if (!this.snapshotsEnabled) {
             return { finalized: false, reason: 'disabled' };
@@ -308,6 +315,43 @@ export class PayoutSnapshotService {
             let balanceRows = 0;
             let historyRows = 0;
             const coinbaseValue = this.toNumber(snapshot.coinbaseValueSats);
+            if (input.finderAddress && getFinderBonusPercent() > 0) {
+                const shared = entries
+                    .filter(entry => entry.includedInCoinbase === true)
+                    .map(entry => ({
+                        address: entry.address,
+                        amountSats: this.toNumber(entry.payoutSats),
+                    }));
+                const actual = buildPplnsPayoutInformation(shared, input.finderAddress, coinbaseValue);
+                const remaining = new Map(actual.map(output => [
+                    canonicalPayoutAddress(output.address),
+                    output,
+                ]));
+                for (const entry of entries) {
+                    const key = canonicalPayoutAddress(entry.address);
+                    const output = remaining.get(key);
+                    if (output) {
+                        // The finder bonus is a separate reward, not a carried PPLNS balance.
+                        entry.payoutSats = String(output.amountSats);
+                        entry.includedInCoinbase = true;
+                        remaining.delete(key);
+                    } else if (entry.includedInCoinbase === true) {
+                        entry.payoutSats = '0';
+                        entry.includedInCoinbase = false;
+                    }
+                }
+                for (const output of remaining.values()) {
+                    entries.push({
+                        address: output.address,
+                        payoutSats: String(output.amountSats),
+                        balanceBeforeSats: '0',
+                        balanceAfterSats: '0',
+                        creditedDifficulty: 0,
+                        includedInCoinbase: true,
+                        rowType: 'coinbase',
+                    });
+                }
+            }
             for (const entry of entries) {
                 const payoutSats = this.toNumber(entry.payoutSats);
                 const balanceBeforeSats = this.toNumber(entry.balanceBeforeSats);
@@ -459,8 +503,28 @@ export class PayoutSnapshotService {
             return null;
         }
 
-        const payoutSats = this.toNumber(row.payoutSats);
+        let payoutSats = this.toNumber(row.payoutSats);
         const coinbaseValueSats = this.toNumber(row.coinbaseValueSats);
+        if (getFinderBonusPercent() > 0) {
+            const shared = await this.dataSource.query(`
+                SELECT "address", "payoutSats"::text AS "payoutSats"
+                FROM "payout_snapshot_entry"
+                WHERE "snapshotId" = $1::bigint
+                  AND "payoutMode" = $2
+                  AND "includedInCoinbase" = true
+                ORDER BY "rank"
+            `, [row.snapshotId, PPLNS_PAYOUT_MODE]);
+            const base = buildPplnsBasePayoutInformation(
+                shared.map(entry => ({
+                    address: entry.address,
+                    amountSats: this.toNumber(entry.payoutSats),
+                })),
+                coinbaseValueSats,
+            );
+            const output = base.find(entry =>
+                canonicalPayoutAddress(entry.address) === canonicalPayoutAddress(address));
+            payoutSats = output?.amountSats ?? 0;
+        }
         return {
             snapshotId: row.snapshotId,
             blockHeight: this.toNumber(row.blockHeight),

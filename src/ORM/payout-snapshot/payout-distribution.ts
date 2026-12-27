@@ -314,7 +314,7 @@ function percentToUnits(percent: number): bigint {
 }
 
 /** Floor of (percent / 100) * coinbase, using integer math so exact percentages do not lose a sat. */
-function satsForPercent(coinbaseValueSats: number, percent: number): number {
+export function satsForPercent(coinbaseValueSats: number, percent: number): number {
     const units = percentToUnits(percent);
     if (units <= 0n || coinbaseValueSats <= 0) {
         return 0;

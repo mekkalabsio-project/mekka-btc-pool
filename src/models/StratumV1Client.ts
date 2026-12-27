@@ -29,6 +29,7 @@ import { eRequestMethod } from './enums/eRequestMethod';
 import { eResponseMethod } from './enums/eResponseMethod';
 import { eStratumErrorCode } from './enums/eStratumErrorCode';
 import { buildSoloPayoutInformation } from '../ORM/payout-snapshot/solo-fee';
+import { buildPplnsPayoutInformation, getFinderBonusPercent } from '../ORM/payout-snapshot/finder-bonus';
 import { AddressObject, MiningJob } from './MiningJob';
 import { AuthorizationMessage } from './stratum-messages/AuthorizationMessage';
 import { ConfigurationMessage } from './stratum-messages/ConfigurationMessage';
@@ -898,6 +899,7 @@ export class StratumV1Client {
                 blockHeight: jobTemplate.blockData.height,
                 blockSubmissionResult,
                 payoutMode: this.payoutMode,
+                ...(getFinderBonusPercent() > 0 ? { finderAddress: this.clientAuthorization.address } : {}),
             });
         }
 
@@ -1163,9 +1165,14 @@ export class StratumV1Client {
 
     private getPayoutInformation(jobTemplate: IJobTemplate, fallbackAddress: string): AddressObject[] | null {
         if (this.payoutMode === 'pplns') {
-            return jobTemplate.blockData.payoutOutputs?.length > 0
-                ? jobTemplate.blockData.payoutOutputs
-                : null;
+            if (!(jobTemplate.blockData.payoutOutputs?.length > 0)) {
+                return null;
+            }
+            return buildPplnsPayoutInformation(
+                jobTemplate.blockData.payoutOutputs,
+                fallbackAddress,
+                jobTemplate.blockData.coinbasevalue,
+            );
         }
 
         return buildSoloPayoutInformation(fallbackAddress, jobTemplate.blockData.coinbasevalue);
@@ -1185,6 +1192,15 @@ export class StratumV1Client {
     private getPayoutIdentity(jobTemplate: IJobTemplate): string | undefined {
         if (this.payoutMode === 'solo') {
             return `solo\0${this.clientAuthorization.address}`;
+        }
+        if (getFinderBonusPercent() > 0) {
+            const payoutInformation = this.getPayoutInformation(
+                jobTemplate,
+                this.clientAuthorization.address,
+            );
+            return payoutInformation != null
+                ? createPayoutOutputIdentity('pplns', payoutInformation, this.clientAuthorization.address)
+                : undefined;
         }
         if (jobTemplate.blockData.payoutSnapshotId != null) {
             return `pplns\0${jobTemplate.blockData.payoutSnapshotId}`;

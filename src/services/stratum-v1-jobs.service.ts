@@ -58,13 +58,15 @@ const PLACEHOLDER_PREV_HASH = Buffer.alloc(32, 0);
 export function createPayoutOutputIdentity(
     payoutMode: PayoutMode,
     payoutInformation: readonly AddressObject[],
+    finderAddress?: string,
 ): string {
+    const outputs = payoutInformation.map(output => ({
+        address: output.address,
+        amountSats: output.amountSats ?? null,
+        percent: output.percent ?? null,
+    }));
     const fingerprint = crypto.createHash('sha256')
-        .update(JSON.stringify(payoutInformation.map(output => ({
-            address: output.address,
-            amountSats: output.amountSats ?? null,
-            percent: output.percent ?? null,
-        }))))
+        .update(JSON.stringify(finderAddress !== undefined ? { finderAddress, outputs } : outputs))
         .digest('hex');
     return `${payoutMode}\0outputs\0${fingerprint}`;
 }

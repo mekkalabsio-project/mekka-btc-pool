@@ -11,3 +11,5 @@ MEKKALABS changed the payout snapshot so one configured total pool fee can be pa
 The optional SOLO_FEE_ENABLED setting applies that same fee split to Solo mining jobs over Stratum V1 and V2. It is disabled by default.
 
 Configuration values and payout addresses are supplied only through the server environment. They are not stored in this repository.
+
+The optional PAYOUT_FINDER_BONUS_PERCENT setting adds a per-miner PPLNS block finder bonus to Stratum V1 and V2 jobs. It is disabled by default and does not change Solo mining.

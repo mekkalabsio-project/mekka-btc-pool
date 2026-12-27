@@ -32,6 +32,7 @@ import { patchCoinbasePrefixVarint } from '../utils/coinbase-prefix.utils';
 import { DifficultyUtils } from '../utils/difficulty.utils';
 import { hash256 } from '../utils/hash.utils';
 import { buildSoloPayoutInformation } from '../ORM/payout-snapshot/solo-fee';
+import { buildPplnsPayoutInformation, getFinderBonusPercent } from '../ORM/payout-snapshot/finder-bonus';
 import { AddressObject, MiningJob } from './MiningJob';
 import { StratumV1ClientStatistics } from './StratumV1ClientStatistics';
 import { PayoutMode } from '../types/payout-mode';
@@ -1306,6 +1307,7 @@ export class StratumV2Client {
                 blockHeight: jobTemplate.blockData.height,
                 blockSubmissionResult,
                 payoutMode: this.payoutMode,
+                ...(getFinderBonusPercent() > 0 ? { finderAddress: this.address } : {}),
             });
         }
         await this.notificationService.notifySubscribersBlockFound(
@@ -2612,9 +2614,14 @@ export class StratumV2Client {
 
     private getPayoutInformation(jobTemplate: IJobTemplate, fallbackAddress: string): AddressObject[] | null {
         if (this.payoutMode === 'pplns') {
-            return jobTemplate.blockData.payoutOutputs?.length > 0
-                ? jobTemplate.blockData.payoutOutputs
-                : null;
+            if (!(jobTemplate.blockData.payoutOutputs?.length > 0)) {
+                return null;
+            }
+            return buildPplnsPayoutInformation(
+                jobTemplate.blockData.payoutOutputs,
+                fallbackAddress,
+                jobTemplate.blockData.coinbasevalue,
+            );
         }
 
         return buildSoloPayoutInformation(fallbackAddress, jobTemplate.blockData.coinbasevalue);
