@@ -6,6 +6,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppController } from './app.controller';
 import { AddressController } from './controllers/address/address.controller';
 import { ClientController } from './controllers/client/client.controller';
+import { LeaderboardModule } from './controllers/leaderboard/leaderboard.module';
 import { UserAgentReportModule } from './ORM/_views/user-agent-report/user-agent-report.module';
 import { AddressSettingsModule } from './ORM/address-settings/address-settings.module';
 import { BlocksModule } from './ORM/blocks/blocks.module';
@@ -47,6 +48,7 @@ import { Sv2AuthorityService } from './services/sv2-authority.service';
         UserAgentReportModule,
         ShareAccountingModule,
         PayoutSnapshotModule,
+        LeaderboardModule,
     ],
     controllers: [
         AppController,
