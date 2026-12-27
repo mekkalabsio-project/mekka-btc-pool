@@ -31,6 +31,7 @@ import { TemplateProviderService } from '../services/template-provider.service';
 import { patchCoinbasePrefixVarint } from '../utils/coinbase-prefix.utils';
 import { DifficultyUtils } from '../utils/difficulty.utils';
 import { hash256 } from '../utils/hash.utils';
+import { buildSoloPayoutInformation } from '../ORM/payout-snapshot/solo-fee';
 import { AddressObject, MiningJob } from './MiningJob';
 import { StratumV1ClientStatistics } from './StratumV1ClientStatistics';
 import { PayoutMode } from '../types/payout-mode';
@@ -2616,7 +2617,7 @@ export class StratumV2Client {
                 : null;
         }
 
-        return [{ address: fallbackAddress, percent: 100 }];
+        return buildSoloPayoutInformation(fallbackAddress, jobTemplate.blockData.coinbasevalue);
     }
 
     private getCreditedDifficulty(

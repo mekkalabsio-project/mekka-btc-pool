@@ -28,6 +28,7 @@ import { PayoutMode } from '../types/payout-mode';
 import { eRequestMethod } from './enums/eRequestMethod';
 import { eResponseMethod } from './enums/eResponseMethod';
 import { eStratumErrorCode } from './enums/eStratumErrorCode';
+import { buildSoloPayoutInformation } from '../ORM/payout-snapshot/solo-fee';
 import { AddressObject, MiningJob } from './MiningJob';
 import { AuthorizationMessage } from './stratum-messages/AuthorizationMessage';
 import { ConfigurationMessage } from './stratum-messages/ConfigurationMessage';
@@ -1167,7 +1168,7 @@ export class StratumV1Client {
                 : null;
         }
 
-        return [{ address: fallbackAddress, percent: 100 }];
+        return buildSoloPayoutInformation(fallbackAddress, jobTemplate.blockData.coinbasevalue);
     }
 
     private async getLatestPayoutJobTemplate(): Promise<IJobTemplate> {
