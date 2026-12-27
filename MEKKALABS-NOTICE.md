@@ -8,4 +8,6 @@ It is distributed under the GNU Affero General Public License v3.0. The upstream
 
 MEKKALABS changed the payout snapshot so one configured total pool fee can be paid as two coinbase outputs: the pool fee address, plus an optional founder/dev slice of that same total. The founder/dev slice is never added on top of the total fee. When the optional founder settings are blank or zero, behavior stays a single fee output.
 
+The optional SOLO_FEE_ENABLED setting applies that same fee split to Solo mining jobs over Stratum V1 and V2. It is disabled by default.
+
 Configuration values and payout addresses are supplied only through the server environment. They are not stored in this repository.

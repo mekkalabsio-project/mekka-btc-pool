@@ -86,12 +86,19 @@ interface AllocationTarget<T> {
     weight: number;
 }
 
-export function buildPayoutDistribution(input: PayoutDistributionInput): PayoutDistributionResult {
-    const coinbaseValueSats = Math.max(0, Math.floor(input.coinbaseValueSats));
-    const minOutputSats = Math.max(DUST_LIMIT_SATS, Math.floor(input.minOutputSats));
-    const coinbaseWeightBudget = input.coinbaseWeightBudget > 0
-        ? input.coinbaseWeightBudget
-        : DEFAULT_COINBASE_WEIGHT_BUDGET;
+/** Shared exact-satoshi fee split for PPLNS and optional Solo fees. */
+export function calculateFeeSplit(
+    coinbaseValueSats: number,
+    input: Pick<PayoutDistributionInput, 'feeAddress' | 'feePercent' | 'founderFeeAddress' | 'founderFeePercent'>,
+    minOutputSats: number,
+): {
+    feeAddress: string;
+    founderFeeAddress: string;
+    feeSats: number;
+    minerRewardSats: number;
+    founderFeeSats: number;
+    companyFeeSats: number;
+} {
     const feePercent = Number.isFinite(input.feePercent) && input.feePercent > 0
         ? input.feePercent
         : 0;
@@ -125,6 +132,24 @@ export function buildPayoutDistribution(input: PayoutDistributionInput): PayoutD
             // else wantedFounder < minOutputSats: founder share rolls into companyFeeSats
         }
     }
+
+    return { feeAddress, founderFeeAddress, feeSats, minerRewardSats, founderFeeSats, companyFeeSats };
+}
+
+export function buildPayoutDistribution(input: PayoutDistributionInput): PayoutDistributionResult {
+    const coinbaseValueSats = Math.max(0, Math.floor(input.coinbaseValueSats));
+    const minOutputSats = Math.max(DUST_LIMIT_SATS, Math.floor(input.minOutputSats));
+    const coinbaseWeightBudget = input.coinbaseWeightBudget > 0
+        ? input.coinbaseWeightBudget
+        : DEFAULT_COINBASE_WEIGHT_BUDGET;
+    const {
+        feeAddress,
+        founderFeeAddress,
+        feeSats,
+        minerRewardSats,
+        founderFeeSats,
+        companyFeeSats,
+    } = calculateFeeSplit(coinbaseValueSats, input, minOutputSats);
 
     const workByAddress = new Map<string, { creditedDifficulty: number; acceptedShareCount: number }>();
     for (const work of input.addressWork) {
