@@ -1,7 +1,15 @@
 import type { AddressObject } from '../../models/MiningJob';
 import { calculateFeeSplit, satsForPercent } from './payout-distribution';
+import { canonicalCashAddr, isBch } from '../../utils/bch-address.utils';
 
 export function canonicalPayoutAddress(address: string): string {
+    if (isBch()) {
+        try {
+            return canonicalCashAddr(address, process.env.NETWORK);
+        } catch {
+            return address;
+        }
+    }
     // Bech32 addresses may be entirely uppercase. Base58 addresses are case-sensitive.
     if (/^(bc1|tb1|bcrt1)/i.test(address)
         && (address === address.toLowerCase() || address === address.toUpperCase())) {
@@ -80,6 +88,63 @@ export function buildPplnsBasePayoutInformation(
     env: NodeJS.ProcessEnv = process.env,
 ): AddressObject[] {
     return buildPayout(snapshotOutputs, '', coinbaseValueSats, env, true);
+}
+
+/**
+ * Non-custodial PPLNS cold-start payout when no finalized share rollup batch exists yet.
+ * Applies the configured pool fee (and optional founder split) and pays the remainder
+ * directly to the block finder so first PPLNS miners can receive work and populate the window.
+ */
+export function buildPplnsColdStartPayoutInformation(
+    finderAddress: string,
+    coinbaseValueSats: number,
+    env: NodeJS.ProcessEnv = process.env,
+): AddressObject[] {
+    const trimmedFinder = finderAddress?.trim() ?? '';
+    if (!trimmedFinder) {
+        throw new Error('PPLNS cold-start payout requires the mining client address');
+    }
+    if (!Number.isSafeInteger(coinbaseValueSats) || coinbaseValueSats <= 0) {
+        throw new Error('Invalid block reward for PPLNS cold-start payout');
+    }
+
+    const feePercent = Number(env.PAYOUT_FEE_PERCENT ?? 0);
+    const founderFeePercent = Number(env.PAYOUT_FOUNDER_FEE_PERCENT ?? 0);
+    const rawMin = Number(env.PAYOUT_MIN_OUTPUT_SATS);
+    const minOutputSats = Math.max(546, Number.isInteger(rawMin) && rawMin >= 0 ? rawMin : 546);
+    const split = calculateFeeSplit(coinbaseValueSats, {
+        feeAddress: env.PAYOUT_FEE_ADDRESS,
+        feePercent: Number.isFinite(feePercent) && feePercent > 0 ? feePercent : 0,
+        founderFeeAddress: env.PAYOUT_FOUNDER_FEE_ADDRESS,
+        founderFeePercent: Number.isFinite(founderFeePercent) && founderFeePercent > 0 ? founderFeePercent : 0,
+    }, minOutputSats);
+
+    if (split.feeSats === 0) {
+        return [{ address: trimmedFinder, amountSats: coinbaseValueSats }];
+    }
+
+    const outputs: { address: string; amountSats: number }[] = [];
+    const add = (address: string, amountSats: number) => {
+        if (!address || amountSats <= 0) {
+            return;
+        }
+        const key = canonicalPayoutAddress(address);
+        const existing = outputs.find(output => canonicalPayoutAddress(output.address) === key);
+        if (existing) {
+            existing.amountSats += amountSats;
+        } else {
+            outputs.push({ address, amountSats });
+        }
+    };
+    add(trimmedFinder, split.minerRewardSats);
+    add(split.feeAddress, split.companyFeeSats);
+    add(split.founderFeeAddress, split.founderFeeSats);
+
+    const total = outputs.reduce((sum, output) => sum + output.amountSats, 0);
+    if (total !== coinbaseValueSats || outputs.some(output => !Number.isSafeInteger(output.amountSats))) {
+        throw new Error('PPLNS cold-start split does not equal the block reward');
+    }
+    return outputs;
 }
 
 export function buildPplnsPayoutInformation(

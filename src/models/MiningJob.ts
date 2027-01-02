@@ -4,6 +4,7 @@ import * as bitcoinjs from 'bitcoinjs-lib';
 import { IJobTemplate } from '../services/stratum-v1-jobs.service';
 import { PayoutMode } from '../types/payout-mode';
 import { hash256 } from '../utils/hash.utils';
+import { cashAddrOutputScript, isBch } from '../utils/bch-address.utils';
 import { eResponseMethod } from './enums/eResponseMethod';
 import { IMiningNotify } from './stratum-messages/IMiningNotify';
 import { TOTAL_EXTRANONCE_SIZE_BYTES } from './stratum.constants';
@@ -99,7 +100,10 @@ export class MiningJob {
             throw new Error('Coinbase scriptSig length ' + scriptSigLength + ' is outside the consensus range 2..100');
         }
 
-        this.coinbaseTransaction.addOutput(bitcoinjs.script.compile([bitcoinjs.opcodes.OP_RETURN, Buffer.concat([segwitMagicBits, jobTemplate.block.witnessCommit])]), 0);
+        // Bitcoin Cash has no SegWit, so a BCH coinbase has no witness commitment output.
+        if (!isBch()) {
+            this.coinbaseTransaction.addOutput(bitcoinjs.script.compile([bitcoinjs.opcodes.OP_RETURN, Buffer.concat([segwitMagicBits, jobTemplate.block.witnessCommit])]), 0);
+        }
 
         // get the non-witness coinbase tx
         //@ts-ignore
@@ -324,10 +328,12 @@ export class MiningJob {
         //Add any remaining sats from the Math.floor
         coinbaseTransaction.outs[0].value += rewardBalance;
 
-        const segwitWitnessReservedValue = Buffer.alloc(32, 0);
+        if (!isBch()) {
+            const segwitWitnessReservedValue = Buffer.alloc(32, 0);
 
-        //and the coinbase's input's witness must consist of a single 32-byte array for the witness reserved value
-        coinbaseTransaction.ins[0].witness = [segwitWitnessReservedValue];
+            //and the coinbase's input's witness must consist of a single 32-byte array for the witness reserved value
+            coinbaseTransaction.ins[0].witness = [segwitWitnessReservedValue];
+        }
 
         return coinbaseTransaction;
     }
@@ -355,6 +361,18 @@ export class MiningJob {
         const cached = MiningJob.paymentScriptCache.get(cacheKey);
         if (cached != null) {
             return cached;
+        }
+
+        if (isBch()) {
+            const paymentScript = cashAddrOutputScript(address, process.env.NETWORK);
+            MiningJob.paymentScriptCache.set(cacheKey, paymentScript);
+            if (MiningJob.paymentScriptCache.size > MiningJob.paymentScriptCacheMaxEntries) {
+                const oldest = MiningJob.paymentScriptCache.keys().next().value;
+                if (oldest != null) {
+                    MiningJob.paymentScriptCache.delete(oldest);
+                }
+            }
+            return paymentScript;
         }
 
         const addressInfo = getAddressInfo(address);

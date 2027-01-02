@@ -91,6 +91,29 @@ export class PayoutSnapshotService {
         private readonly dataSource: DataSource,
     ) { }
 
+    /**
+     * Returns true only when snapshots are enabled and zero finalized PPLNS
+     * share rollup batches exist yet (a brand-new pool cold start). Fails closed
+     * on any database error so outages are never mistaken for a cold start.
+     */
+    public async isColdStartWindow(): Promise<boolean> {
+        if (!this.snapshotsEnabled) {
+            return false;
+        }
+        try {
+            const rows = await this.dataSource.query(`
+                SELECT 1
+                FROM "share_rollup_batch"
+                WHERE "status" = 'finalized'
+                  AND "payoutMode" = $1
+                LIMIT 1
+            `, [PPLNS_PAYOUT_MODE]);
+            return Array.isArray(rows) && rows.length === 0;
+        } catch {
+            return false;
+        }
+    }
+
     public async createSnapshotForTemplate(input: {
         blockHeight: number;
         coinbaseValueSats: number;

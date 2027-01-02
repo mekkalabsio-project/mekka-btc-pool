@@ -4,6 +4,7 @@
  */
 
 import { AddressType, getAddressInfo } from 'bitcoin-address-validation';
+import { decodeCashAddr, isBch } from '../../utils/bch-address.utils';
 
 export interface PayoutAddressWork {
     address: string;
@@ -467,6 +468,16 @@ function mergeFeeEntry(
 export function outputWeightForAddress(address: string): number {
     if (!address) {
         return COINBASE_OUTPUT_WEIGHT;
+    }
+    if (isBch()) {
+        try {
+            const info = decodeCashAddr(address, process.env.NETWORK);
+            // 8 value bytes + script length byte + locking script.
+            const scriptLen = info.type === 0 ? 25 : (info.hash.length === 32 ? 35 : 23);
+            return 8 + 1 + scriptLen;
+        } catch {
+            return COINBASE_OUTPUT_WEIGHT;
+        }
     }
     const cached = outputWeightCache.get(address);
     if (cached != null) {

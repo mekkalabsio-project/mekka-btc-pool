@@ -4,6 +4,7 @@ import { ArrayMaxSize, ArrayMinSize, IsArray, IsNumber, IsOptional, IsPositive, 
 import { eRequestMethod } from '../enums/eRequestMethod';
 import { IsBitcoinAddress } from '../validators/bitcoin-address.validator';
 import { StratumBaseMessage } from './StratumBaseMessage';
+import { canonicalCashAddr, isBch } from '../../utils/bch-address.utils';
 import { MAX_STRATUM_DIFFICULTY } from './SuggestDifficultyMessage';
 
 // Some miners append #xnsub to the username or password to advertise
@@ -26,7 +27,15 @@ export class AuthorizationMessage extends StratumBaseMessage {
     @Expose()
     @IsString()
     @Transform(({ value, key, obj, type }) => {
-        return stripExtranonceFlag(obj.params[0]).split('.')[0];
+        const address = stripExtranonceFlag(obj.params[0]).split('.')[0];
+        if (isBch()) {
+            try {
+                return canonicalCashAddr(address, process.env.NETWORK);
+            } catch {
+                return address;
+            }
+        }
+        return address;
     })
     @IsBitcoinAddress()
     public address: string;

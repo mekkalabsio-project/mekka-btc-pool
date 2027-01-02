@@ -32,7 +32,7 @@ import { patchCoinbasePrefixVarint } from '../utils/coinbase-prefix.utils';
 import { DifficultyUtils } from '../utils/difficulty.utils';
 import { hash256 } from '../utils/hash.utils';
 import { buildSoloPayoutInformation } from '../ORM/payout-snapshot/solo-fee';
-import { buildPplnsPayoutInformation, getFinderBonusPercent } from '../ORM/payout-snapshot/finder-bonus';
+import { buildPplnsColdStartPayoutInformation, buildPplnsPayoutInformation, getFinderBonusPercent } from '../ORM/payout-snapshot/finder-bonus';
 import { AddressObject, MiningJob } from './MiningJob';
 import { StratumV1ClientStatistics } from './StratumV1ClientStatistics';
 import { PayoutMode } from '../types/payout-mode';
@@ -1800,7 +1800,8 @@ export class StratumV2Client {
             && (jobTemplate.blockData.payoutMode === 'all'
                 || jobTemplate.blockData.payoutMode === this.payoutMode)
             && (this.payoutMode !== 'pplns'
-                || jobTemplate.blockData.payoutOutputs?.length > 0);
+                || jobTemplate.blockData.payoutOutputs?.length > 0
+                || jobTemplate.blockData.payoutColdStart === true);
     }
 
     private getCanonicalJobSignature(jobTemplate: IJobTemplate): string {
@@ -2614,14 +2615,20 @@ export class StratumV2Client {
 
     private getPayoutInformation(jobTemplate: IJobTemplate, fallbackAddress: string): AddressObject[] | null {
         if (this.payoutMode === 'pplns') {
-            if (!(jobTemplate.blockData.payoutOutputs?.length > 0)) {
-                return null;
+            if (jobTemplate.blockData.payoutOutputs?.length > 0) {
+                return buildPplnsPayoutInformation(
+                    jobTemplate.blockData.payoutOutputs,
+                    fallbackAddress,
+                    jobTemplate.blockData.coinbasevalue,
+                );
             }
-            return buildPplnsPayoutInformation(
-                jobTemplate.blockData.payoutOutputs,
-                fallbackAddress,
-                jobTemplate.blockData.coinbasevalue,
-            );
+            if (jobTemplate.blockData.payoutColdStart === true) {
+                return buildPplnsColdStartPayoutInformation(
+                    fallbackAddress,
+                    jobTemplate.blockData.coinbasevalue,
+                );
+            }
+            return null;
         }
 
         return buildSoloPayoutInformation(fallbackAddress, jobTemplate.blockData.coinbasevalue);

@@ -46,6 +46,8 @@ export interface IBlockTemplate {
     capabilities: string[]
     payoutSnapshotId?: string;
     payoutOutputs?: IBlockTemplatePayoutOutput[];
+    /** True only when no finalized PPLNS rollup batch exists yet (cold-start bootstrap). */
+    payoutColdStart?: boolean;
     /** Force miners to switch even when the previous block hash is unchanged. */
     forceCleanJobs?: boolean;
     /** Distinguishes normal fee-paying templates from the subsidy-only bridge. */
