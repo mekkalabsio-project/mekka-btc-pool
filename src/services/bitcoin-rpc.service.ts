@@ -1,3 +1,5 @@
+import { isBch } from '../utils/bch-address.utils';
+import { EMPTY_DEFAULT_WITNESS_COMMITMENT } from './subsidy-only-template.factory';
 import { Injectable, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosInstance } from 'axios';
@@ -735,7 +737,7 @@ export class BitcoinRpcService implements OnModuleInit {
                     templateSource?.client ?? this.client,
                     'getblocktemplate', [
                     {
-                        rules: ['segwit'],
+                        rules: isBch() ? [] : ['segwit'],
                         mode: 'template',
                         capabilities: ['serverlist', 'proposal'],
                         ...(longpollId == null ? {} : { longpollid: longpollId }),
@@ -749,6 +751,20 @@ export class BitcoinRpcService implements OnModuleInit {
                 retryDelayMs = Math.min(maxRetryDelayMs, retryDelayMs * 2);
             }
         }
+        if (isBch()) {
+            // BCHN templates omit Bitcoin SegWit fields. Fill placeholders used only
+            // for internal bookkeeping; they are never written into a BCH coinbase.
+            if (blockTemplate.default_witness_commitment == null) {
+                blockTemplate.default_witness_commitment = EMPTY_DEFAULT_WITNESS_COMMITMENT;
+            }
+            if (blockTemplate.vbrequired == null) {
+                blockTemplate.vbrequired = 0;
+            }
+            if (blockTemplate.rules == null) {
+                blockTemplate.rules = [];
+            }
+        }
+
         if (trace.reason === 'longpoll') {
             const waitMs = Number(process.hrtime.bigint() - trace.startedMonotonic) / 1e6;
             const sourceNotificationReceivedAtMs = Date.now();
@@ -1935,7 +1951,7 @@ export class BitcoinRpcService implements OnModuleInit {
         return this.callRpc<string | null>('getblocktemplate', [{
             mode: 'proposal',
             data: hexdata,
-            rules: ['segwit'],
+            rules: isBch() ? [] : ['segwit'],
         }]);
     }
 

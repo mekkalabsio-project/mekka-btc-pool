@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { validate } from 'bitcoin-address-validation';
+import { isBch, isValidCashAddr } from '../../utils/bch-address.utils';
 import { registerDecorator, ValidationOptions, ValidatorConstraint, ValidatorConstraintInterface } from 'class-validator';
 
 
@@ -13,11 +14,14 @@ export class BitcoinAddressValidator implements ValidatorConstraintInterface {
     ) { }
 
     validate(value: string): boolean {
+        if (isBch()) {
+            return isValidCashAddr(value, this.configService.get('NETWORK') ?? process.env.NETWORK);
+        }
         return validate(value, this.configService.get('NETWORK'));
     }
 
     defaultMessage(): string {
-        return 'Must be a bitcoin address';
+        return isBch() ? 'Must be a Bitcoin Cash CashAddr' : 'Must be a bitcoin address';
     }
 }
 

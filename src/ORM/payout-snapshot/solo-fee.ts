@@ -1,3 +1,4 @@
+import { canonicalCashAddr, isBch } from '../../utils/bch-address.utils';
 import type { AddressObject } from '../../models/MiningJob';
 import { calculateFeeSplit } from './payout-distribution';
 
@@ -9,6 +10,13 @@ function nonNegativeNumber(value: string | undefined, defaultValue: number): num
 function sameAddress(a: string, b: string): boolean {
     if (a === b) {
         return true;
+    }
+    if (isBch()) {
+        try {
+            return canonicalCashAddr(a, process.env.NETWORK) === canonicalCashAddr(b, process.env.NETWORK);
+        } catch {
+            return false;
+        }
     }
     // Bech32 addresses may be encoded entirely in uppercase. Base58 is case-sensitive.
     const segwit = /^(bc1|tb1|bcrt1)/i;

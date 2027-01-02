@@ -7,6 +7,7 @@ import type {
 } from '../models/bitcoin-rpc/IBlockTemplate';
 import type { PayoutMode } from '../types/payout-mode';
 import { hash256 } from '../utils/hash.utils';
+import { isBch } from '../utils/bch-address.utils';
 
 const WITNESS_COMMITMENT_PREFIX = '6a24aa21a9ed';
 const HASH_BYTES = 32;
@@ -69,9 +70,11 @@ export function createPreparedMiningJob(
     HASH_BYTES,
   );
   const bits = parseHex(template.bits, 'bits', 4);
-  const witnessCommitmentHash = parseWitnessCommitment(
-    template.default_witness_commitment,
-  );
+  const witnessCommitmentHash = isBch() && template.default_witness_commitment == null
+    ? '00'.repeat(32)
+    : parseWitnessCommitment(
+      template.default_witness_commitment,
+    );
   const body = prepareBodyReference(template.transactions);
   const merkleBranch = buildCoinbaseMerkleBranch(template.transactions);
   const normalizedPreviousBlockHash = previousBlockHash.toString('hex');

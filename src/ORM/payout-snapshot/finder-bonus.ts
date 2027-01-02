@@ -1,7 +1,15 @@
 import type { AddressObject } from '../../models/MiningJob';
 import { calculateFeeSplit, satsForPercent } from './payout-distribution';
+import { canonicalCashAddr, isBch } from '../../utils/bch-address.utils';
 
 export function canonicalPayoutAddress(address: string): string {
+    if (isBch()) {
+        try {
+            return canonicalCashAddr(address, process.env.NETWORK);
+        } catch {
+            return address;
+        }
+    }
     // Bech32 addresses may be entirely uppercase. Base58 addresses are case-sensitive.
     if (/^(bc1|tb1|bcrt1)/i.test(address)
         && (address === address.toLowerCase() || address === address.toUpperCase())) {

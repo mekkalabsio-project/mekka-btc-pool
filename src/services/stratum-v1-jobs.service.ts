@@ -199,7 +199,7 @@ export class StratumV1JobsService {
                     tempCoinbaseTx.getHash(false),
                     merkle_branch.map(branch => Buffer.from(branch, 'hex')),
                 );
-                block.witnessCommit = Buffer.from(prepared.coinbase.witnessCommitmentHash, 'hex');
+                block.witnessCommit = Buffer.from(prepared.coinbase.witnessCommitmentHash ?? '00'.repeat(32), 'hex');
 
                 const id = this.getNextTemplateId();
                 this.latestJobTemplateId++;
@@ -595,7 +595,7 @@ export class StratumV1JobsService {
         );
         block.transactions = [tempCoinbaseTx];
         block.merkleRoot = tempCoinbaseTx.getHash(false);
-        block.witnessCommit = Buffer.from(prepared.coinbase.witnessCommitmentHash, 'hex');
+        block.witnessCommit = Buffer.from(prepared.coinbase.witnessCommitmentHash ?? '00'.repeat(32), 'hex');
         const id = `prestage-${this.getNextTemplateId()}`;
         this.latestJobTemplateId++;
         return {
@@ -658,7 +658,7 @@ export class StratumV1JobsService {
         return [
             jobTemplate.blockData.height,
             jobTemplate.blockData.coinbasevalue,
-            jobTemplate.block.witnessCommit.toString('hex'),
+            (jobTemplate.block.witnessCommit ?? Buffer.alloc(32)).toString('hex'),
             payoutMode,
             payoutIdentity,
             jobTemplate.blockData.payoutSnapshotId ?? '',
