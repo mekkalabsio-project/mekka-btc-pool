@@ -10,6 +10,7 @@ import { BehaviorSubject, firstValueFrom } from 'rxjs';
 import { MiningJob } from '../src/models/MiningJob';
 import { IBlockTemplate } from '../src/models/bitcoin-rpc/IBlockTemplate';
 import { StratumV1JobsService } from '../src/services/stratum-v1-jobs.service';
+import { validateCoinbaseTagConfig } from '../src/utils/coinbase-verse.utils';
 import { patchCoinbasePrefixVarint } from '../src/utils/coinbase-prefix.utils';
 
 const enabled = process.env.RUN_VERSE_REGTEST === 'true';
@@ -90,6 +91,9 @@ describeRegtest('block verse on an isolated Bitcoin Core regtest node', () => {
   });
 
   afterAll(async () => {
+    delete process.env.POOL_TAG;
+    delete process.env.STRATUM_V2_PORTS;
+    delete process.env.PPLNS_STRATUM_V2_PORTS;
     delete process.env.COINBASE_VERSE;
     delete process.env.COINBASE_VERSES;
     if (daemon != null && daemon.exitCode == null) {
@@ -241,65 +245,111 @@ describeRegtest('block verse on an isolated Bitcoin Core regtest node', () => {
     };
   }
 
-  it('submits accepted blocks for all rotating verses, a single verse, and the fallback', async () => {
-    const verses: string[] = process.env.VERSE_LIST_FILE
-      ? JSON.parse(fs.readFileSync(process.env.VERSE_LIST_FILE, 'utf8'))
-      : [
-          'Romans 12:21 Be not overcome of evil, but overcome evil with good.',
-          'Philippians 4:13 I can do all things through Christ which strengtheneth me.',
-          'Colossians 3:23 And whatsoever ye do, do it heartily, as to the Lord',
-          'Matthew 6:33 But seek ye first the kingdom of God, and his righteousness',
-          'Psalm 46:10 Be still, and know that I am God',
-          "Psalm 118:23 This is the LORD's doing; it is marvellous in our eyes.",
-          'Psalm 127:1 Except the LORD build the house, they labour in vain',
-          'James 1:17 Every good gift and every perfect gift is from above',
-          '1 Corinthians 10:31 do all to the glory of God',
-          'Proverbs 16:3 Commit thy works unto the LORD',
-        ];
+  it('submits accepted blocks for combined tags, skipped verses, and tag-only blocks', async () => {
+    for (const k of [
+      'POOL_TAG',
+      'COINBASE_VERSE',
+      'COINBASE_VERSES',
+      'STRATUM_V2_PORTS',
+      'PPLNS_STRATUM_V2_PORTS',
+    ]) {
+      delete process.env[k];
+    }
+    const poolTag = '/MekkaHash/';
+    const exact84 =
+      'Psalm 119:105 Your word is a lamp to my feet and a light to my path. BSB';
+    const tooLong85 =
+      '2 Kings 6:16 those who are with us are more than those who are with them.';
+    const short = 'Joel 2:13 return to the LORD your God.';
+    const exact82 = 'A short test verse extended to the SV2 limit';
+    const paddingTo = (text: string, total: number) => {
+      const missing = total - Buffer.byteLength(poolTag + ' ' + text, 'utf8');
+      return text + ' ' + 'x'.repeat(missing - 1);
+    };
+    const sv2Exact = paddingTo(exact82, 82);
     const results: any[] = [];
-    delete process.env.COINBASE_VERSE;
-    process.env.COINBASE_VERSES = JSON.stringify(verses);
-    for (const protocol of ['sv1', 'sv2']) {
-      for (let i = 0; i < verses.length; i++) {
+    const errors = jest.spyOn(console, 'error');
+    const logs = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    errors.mockImplementation(() => undefined);
+
+    try {
+      expect(Buffer.byteLength(poolTag + ' ' + exact84)).toBe(84);
+      expect(Buffer.byteLength(poolTag + ' ' + tooLong85)).toBe(85);
+      results.push(await mine('solo', 'Public-Pool'));
+
+      process.env.POOL_TAG = poolTag;
+      process.env.COINBASE_VERSES = JSON.stringify([exact84, tooLong85, short]);
+      validateCoinbaseTagConfig();
+      const startupErrors = errors.mock.calls.map((c) => c.join(' '));
+      expect(startupErrors.some((e) => e.includes(tooLong85))).toBe(true);
+
+      const active = [poolTag + ' ' + exact84, poolTag + ' ' + short];
+      for (let i = 0; i < 4; i++) {
         const height = Number(cli('getblockcount')) + 1;
         results.push(
           await mine(
             i % 2 === 0 ? 'solo' : 'pplns',
-            verses[height % verses.length],
-            protocol === 'sv2',
+            active[height % active.length],
           ),
         );
       }
-    }
-    delete process.env.COINBASE_VERSES;
-    process.env.COINBASE_VERSE = verses[0];
-    results.push(await mine('solo', verses[0]));
-    process.env.COINBASE_VERSE = 'X'.repeat(100);
-    const warning = jest
-      .spyOn(console, 'warn')
-      .mockImplementation(() => undefined);
-    results.push(await mine('solo', 'Public-Pool'));
-    warning.mockRestore();
-    delete process.env.COINBASE_VERSE;
-    results.push(await mine('pplns', 'Public-Pool'));
-
-    expect(
-      new Set(results.slice(0, verses.length).map((r) => r.text)).size,
-    ).toBe(verses.length);
-    if (process.env.VERSE_PROOF_JSON) {
-      fs.writeFileSync(
-        process.env.VERSE_PROOF_JSON,
-        JSON.stringify(
-          {
-            chain: JSON.parse(cli('getblockchaininfo')).chain,
-            version: JSON.parse(cli('getnetworkinfo')).subversion,
-            checkedAt: new Date().toISOString(),
-            results,
-          },
-          null,
-          2,
-        ) + '\n',
+      expect(new Set(results.slice(1, 5).map((r) => r.text))).toEqual(
+        new Set(active),
       );
+
+      process.env.STRATUM_V2_PORTS = '3336';
+      process.env.COINBASE_VERSES = JSON.stringify([
+        sv2Exact,
+        exact84,
+        tooLong85,
+        short,
+      ]);
+      validateCoinbaseTagConfig();
+      const sv2Active = [poolTag + ' ' + sv2Exact, poolTag + ' ' + short];
+      for (let i = 0; i < 2; i++) {
+        const height = Number(cli('getblockcount')) + 1;
+        results.push(
+          await mine('pplns', sv2Active[height % sv2Active.length], true),
+        );
+      }
+      results.push(
+        await mine(
+          'solo',
+          sv2Active[(Number(cli('getblockcount')) + 1) % sv2Active.length],
+        ),
+      );
+      delete process.env.STRATUM_V2_PORTS;
+
+      delete process.env.COINBASE_VERSES;
+      results.push(await mine('solo', poolTag));
+
+      process.env.COINBASE_VERSE = short;
+      results.push(await mine('solo', poolTag + ' ' + short));
+
+      process.env.COINBASE_VERSE = tooLong85;
+      results.push(await mine('pplns', poolTag));
+
+      expect(results.some((r) => r.text.includes(tooLong85))).toBe(false);
+
+      if (process.env.VERSE_PROOF_JSON) {
+        fs.writeFileSync(
+          process.env.VERSE_PROOF_JSON,
+          JSON.stringify(
+            {
+              chain: JSON.parse(cli('getblockchaininfo')).chain,
+              version: JSON.parse(cli('getnetworkinfo')).subversion,
+              checkedAt: new Date().toISOString(),
+              startupErrors: errors.mock.calls.map((c) => c.join(' ')),
+              results,
+            },
+            null,
+            2,
+          ) + '\n',
+        );
+      }
+    } finally {
+      errors.mockRestore();
+      logs.mockRestore();
     }
   }, 60000);
 });

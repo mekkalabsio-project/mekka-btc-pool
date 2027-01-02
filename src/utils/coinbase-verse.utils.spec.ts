@@ -3,7 +3,10 @@ import { BehaviorSubject, firstValueFrom } from 'rxjs';
 
 import { MiningJob } from '../models/MiningJob';
 import { StratumV1JobsService } from '../services/stratum-v1-jobs.service';
-import { coinbaseVerseBudget } from './coinbase-verse.utils';
+import {
+  coinbaseVerseBudget,
+  validateCoinbaseTagConfig,
+} from './coinbase-verse.utils';
 import { patchCoinbasePrefixVarint } from './coinbase-prefix.utils';
 import { MockRecording1 } from '../../test/models/MockRecording1';
 
@@ -36,15 +39,30 @@ describe('configurable block verse tag', () => {
     template = await firstValueFrom(jobs.newMiningJob$);
   });
 
+  const keys = [
+    'POOL_TAG',
+    'COINBASE_VERSE',
+    'COINBASE_VERSES',
+    'STRATUM_V2_PORTS',
+    'PPLNS_STRATUM_V2_PORTS',
+  ];
+  let saved: Record<string, string | undefined>;
+
   beforeEach(() => {
-    delete process.env.COINBASE_VERSE;
-    delete process.env.COINBASE_VERSES;
-    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    saved = {};
+    for (const k of keys) {
+      saved[k] = process.env[k];
+      delete process.env[k];
+    }
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
   });
 
   afterEach(() => {
-    delete process.env.COINBASE_VERSE;
-    delete process.env.COINBASE_VERSES;
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
     jest.restoreAllMocks();
   });
 
@@ -97,20 +115,31 @@ describe('configurable block verse tag', () => {
 
   it('keeps the existing tag when unset or blank', () => {
     expect(tag(900000)).toBe('Public-Pool');
+    process.env.POOL_TAG = '';
     process.env.COINBASE_VERSE = '';
     process.env.COINBASE_VERSES = '  ';
     expect(tag(900000)).toBe('Public-Pool');
+    process.env.POOL_TAG = '   ';
+    expect(tag(900000)).toBe('Public-Pool');
   });
 
-  it('uses a single configured verse in miner jobs and submitted blocks', () => {
-    process.env.COINBASE_VERSE = verses[0];
-    expect(tag(900000)).toBe(verses[0]);
-    expect(tag(900001)).toBe(verses[0]);
+  it('uses a custom pool tag without any verse', () => {
+    process.env.POOL_TAG = '/MekkaHash/';
+    expect(tag(900000)).toBe('/MekkaHash/');
+    process.env.COINBASE_VERSES = '[]';
+    expect(tag(900000)).toBe('/MekkaHash/');
+  });
+
+  it('puts the default pool tag before a single verse in miner jobs and submitted blocks', () => {
+    process.env.COINBASE_VERSE = verses[4];
+    expect(tag(900000)).toBe('Public-Pool ' + verses[4]);
+    expect(tag(900001)).toBe('Public-Pool ' + verses[4]);
   });
 
   it.each([0, 1, 16, 17, 127, 128, 32767, 32768, 900000, 0x7fffff, 0x800000])(
-    'rotates all ten suggested verses within the limit at height %s',
+    'rotates the verses that fit within the limit at height %s',
     (start) => {
+      process.env.POOL_TAG = '/MekkaHash/';
       process.env.COINBASE_VERSE = 'single verse is overridden by rotation';
       process.env.COINBASE_VERSES = JSON.stringify(verses);
       const seen = new Set<string>();
@@ -119,25 +148,88 @@ describe('configurable block verse tag', () => {
         const text = script
           .subarray(heightLength(h), script.length - 12)
           .toString('ascii');
-        expect(text).toBe(verses[h % verses.length]);
+        const limit = coinbaseVerseBudget(heightLength(h));
+        const expected = verses
+          .map((v) => '/MekkaHash/ ' + v)
+          .filter((v) => Buffer.byteLength(v) <= limit);
+        expect(text).toBe(expected[h % expected.length]);
         expect(script.length).toBeLessThanOrEqual(100);
-        expect(script.length + 2).toBeLessThanOrEqual(100);
         seen.add(text);
       }
-      expect(seen.size).toBe(10);
+      expect(seen.size).toBeGreaterThan(1);
     },
   );
 
-  it('accepts the exact byte budget and falls back without truncating longer text', () => {
+  it('accepts 84 bytes on SV1 and skips 85 bytes', () => {
+    process.env.POOL_TAG = '/MekkaHash/';
     const budget = coinbaseVerseBudget(4);
-    expect(budget).toBe(82);
-    process.env.COINBASE_VERSE = 'A'.repeat(budget);
-    const { script } = inspect(900000);
-    expect(script.length).toBe(98);
-    expect(script.length + 2).toBe(100);
-    process.env.COINBASE_VERSE = 'A'.repeat(budget + 1);
+    expect(budget).toBe(84);
+    const exact = 'A'.repeat(budget - '/MekkaHash/ '.length);
+    process.env.COINBASE_VERSE = exact;
+    expect(tag(900000)).toBe('/MekkaHash/ ' + exact);
+    expect(inspect(900000).script.length).toBe(100);
+
+    process.env.COINBASE_VERSE = exact + 'A';
+    expect(tag(900000)).toBe('/MekkaHash/');
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  it.each(['STRATUM_V2_PORTS', 'PPLNS_STRATUM_V2_PORTS'])(
+    'enforces 82 bytes when %s enables SV2',
+    (setting) => {
+      process.env.POOL_TAG = '/MekkaHash/';
+      process.env[setting] = '3336';
+      const make = (n: number) => 'B'.repeat(n - '/MekkaHash/ '.length);
+      process.env.COINBASE_VERSES = JSON.stringify([
+        make(82),
+        make(83),
+        make(84),
+        'short verse',
+      ]);
+      validateCoinbaseTagConfig();
+      expect(coinbaseVerseBudget()).toBe(82);
+      expect([0, 1, 2].map(tag)).toEqual([
+        '/MekkaHash/ ' + make(82),
+        '/MekkaHash/ short verse',
+        '/MekkaHash/ ' + make(82),
+      ]);
+      expect(inspect(900000).script.length + 2).toBe(100);
+      expect(console.error).toHaveBeenCalledTimes(2);
+
+      delete process.env[setting];
+      expect(coinbaseVerseBudget()).toBe(84);
+      expect(tag(1)).toBe('/MekkaHash/ ' + make(83));
+    },
+  );
+
+  it('reports skipped verses at startup without truncating them', () => {
+    process.env.POOL_TAG = '/MekkaHash/';
+    const long = 'This verse is too long '.repeat(5);
+    process.env.COINBASE_VERSES = JSON.stringify(['first', long, 'second']);
+    validateCoinbaseTagConfig();
+    expect(JSON.stringify((console.error as jest.Mock).mock.calls)).toContain(
+      'Skipping this verse',
+    );
+    expect([0, 1, 2, 3].map(tag)).toEqual([
+      '/MekkaHash/ first',
+      '/MekkaHash/ second',
+      '/MekkaHash/ first',
+      '/MekkaHash/ second',
+    ]);
+    expect(console.error).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['too long', 'T'.repeat(85)],
+    ['non-ASCII', 'tag' + String.fromCharCode(0xe9)],
+    ['newline', String.fromCharCode(10) + 'tag'],
+  ])('falls back safely for a pool tag that is %s', (_name, value) => {
+    process.env.POOL_TAG = value;
+    expect(() => validateCoinbaseTagConfig()).not.toThrow();
     expect(tag(900000)).toBe('Public-Pool');
-    expect(console.warn).toHaveBeenCalled();
+    process.env.COINBASE_VERSE = 'short';
+    expect(tag(900000)).toBe('Public-Pool short');
+    expect(console.error).toHaveBeenCalled();
   });
 
   it.each([
@@ -150,28 +242,28 @@ describe('configurable block verse tag', () => {
   });
 
   it.each(['not json', '{}', '[]'])(
-    'falls back for invalid rotation config %s',
+    'falls back for invalid or empty rotation config %s',
     (value) => {
       process.env.COINBASE_VERSES = value;
       expect(tag(900000)).toBe('Public-Pool');
     },
   );
 
-  it('falls back only for an invalid rotation entry', () => {
+  it('skips only invalid rotation entries', () => {
     process.env.COINBASE_VERSES = JSON.stringify([
-      verses[0],
+      verses[4],
       42,
       '',
       'X'.repeat(100),
-      verses[5],
+      verses[9],
     ]);
     expect([0, 1, 2, 3, 4, 5].map(tag)).toEqual([
-      verses[0],
-      'Public-Pool',
-      'Public-Pool',
-      'Public-Pool',
-      verses[5],
-      verses[0],
+      'Public-Pool ' + verses[4],
+      'Public-Pool ' + verses[9],
+      'Public-Pool ' + verses[4],
+      'Public-Pool ' + verses[9],
+      'Public-Pool ' + verses[4],
+      'Public-Pool ' + verses[9],
     ]);
   });
 });

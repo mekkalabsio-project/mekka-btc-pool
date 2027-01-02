@@ -1,30 +1,37 @@
-# Optional verse in pool blocks
+# Pool tag and verses in pool blocks
 
-The pool can write a configurable verse into the blocks it builds. This feature is disabled by default.
+Pool-built blocks write the pool tag first. If verses are configured, the pool adds one space and the verse selected for that block height.
 
+- `POOL_TAG`: the pool identifier. If unset or blank, the default is `Public-Pool`. Example: `POOL_TAG='/MekkaHash/'`.
 - `COINBASE_VERSE`: one verse, including its reference.
-- `COINBASE_VERSES`: optional JSON array. When set, it takes priority over `COINBASE_VERSE`. The selected entry is `block height % number of entries`, so all pool workers use the same verse for the same height.
-- If both are unset or blank, the pool keeps its existing `Public-Pool` tag.
+- `COINBASE_VERSES`: JSON array. When set, it takes priority over `COINBASE_VERSE`. Verses that do not fit are removed from the rotation. The remaining entries are selected by block height modulo the number of remaining entries, so all pool workers use the same verse for the same height.
+- If no verse is configured, or no configured verse fits, the pool writes only the pool tag, without a trailing space.
 
-Restart or recreate the pool after changing either value. Docker Compose passes both variables through from the Compose environment or its `.env` file. Wrap values in single quotes in an environment file.
+With none of these variables set, blocks keep the existing `Public-Pool` text.
 
-The first transaction of a Bitcoin block has at most 100 bytes for its input script. The pool writes the BIP34 height, then the raw ASCII text, then the extranonces, matching the existing tag encoding. Stratum V1 uses 12 extranonce bytes (4 + 8); Stratum V2 extended channels use 14 (4 + 10). Verse text is checked against the larger 14-byte reservation so every pool-built protocol stays within the limit.
+Recreate the pool after changing these values. Docker Compose passes the variables through from the Compose environment or its `.env` file. The production deployment reads its mounted environment file directly. Wrap values in single quotes in an environment file.
 
-At current Bitcoin heights, the encoded height is 4 bytes:
-- Stratum V1: 100 - 4 - 12 = 84 bytes available.
-- Stratum V2 extended, and the enforced verse budget: 100 - 4 - 14 = 82 bytes available.
+## Size limits
 
-Text must be printable ASCII. If a value is too long or invalid, the affected job uses the existing pool tag and the pool logs a warning. Text is never truncated, and mining continues. A malformed rotation list disables the whole rotation and uses the existing tag.
+The first transaction of a Bitcoin block has at most 100 bytes for its input script. The pool writes the BIP34 height, then the raw ASCII text, then the extranonces.
 
-Payout outputs are unchanged. Custom blocks built by external DATUM gateways or Stratum V2 job-declaration clients remain controlled by those clients; the pool's own Stratum V1, rental, and Stratum V2 jobs use the configured verse.
+- Stratum V1 only: 100 - 4 (height) - 12 (extranonces) = **84 bytes**.
+- If `STRATUM_V2_PORTS` or `PPLNS_STRATUM_V2_PORTS` enables a Stratum V2 listener, that listener supports extended channels: 100 - 4 - 14 = **82 bytes** for all pool-built jobs.
 
-For the first announcement of a verse, read it from the accepted block itself.
+The same maximum applies at lower regtest heights. If a future block height needs more than four bytes, the limit decreases accordingly.
 
-## Example rotation (KJV)
+Text must be printable ASCII. At startup, the pool logs an error for each verse whose combined text exceeds the active limit and skips that verse. Text is never truncated, and mining continues. An invalid pool tag falls back to `Public-Pool`. A malformed rotation list disables the rotation and uses the pool tag only.
+
+Payout outputs are unchanged. Custom blocks built by external DATUM gateways or Stratum V2 job-declaration clients remain controlled by those clients; the pool's own Stratum V1, rental, and Stratum V2 jobs use the configured text.
+
+## Example
 
 ```dotenv
-COINBASE_VERSES='["Romans 12:21 Be not overcome of evil, but overcome evil with good.","Philippians 4:13 I can do all things through Christ which strengtheneth me.","Colossians 3:23 And whatsoever ye do, do it heartily, as to the Lord","Matthew 6:33 But seek ye first the kingdom of God, and his righteousness","Psalm 46:10 Be still, and know that I am God","Psalm 118:23 This is the LORD's doing; it is marvellous in our eyes.","Psalm 127:1 Except the LORD build the house, they labour in vain","James 1:17 Every good gift and every perfect gift is from above","1 Corinthians 10:31 do all to the glory of God","Proverbs 16:3 Commit thy works unto the LORD"]'
+POOL_TAG='/MekkaHash/'
+COINBASE_VERSES='["Joel 2:13 return to the LORD your God.","1 John 4:19 We love because He first loved us."]'
 ```
+
+Result: `/MekkaHash/ Joel 2:13 return to the LORD your God.`
 
 ## Tests
 
