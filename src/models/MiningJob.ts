@@ -3,6 +3,7 @@ import * as bitcoinjs from 'bitcoinjs-lib';
 
 import { IJobTemplate } from '../services/stratum-v1-jobs.service';
 import { PayoutMode } from '../types/payout-mode';
+import { getCoinbaseTag } from '../utils/coinbase-verse.utils';
 import { hash256 } from '../utils/hash.utils';
 import { eResponseMethod } from './enums/eResponseMethod';
 import { IMiningNotify } from './stratum-messages/IMiningNotify';
@@ -83,13 +84,12 @@ export class MiningJob {
         //    32-byte - Commitment hash: Double-SHA256(witness root hash|witness reserved value)
 
         //    39th byte onwards: Optional data with no consensus meaning
-        const extra = Buffer.from('Public-Pool');
-
         // BIP34 uses Bitcoin Script's minimally encoded integer push. Heights
         // 1..16 are OP_1..OP_16, not a one-byte PUSHDATA operation. Keeping the
         // extranonce padding independent of the height width also prevents a
         // future four-byte height from consuming part of the pool tag.
         const blockHeightPrefix = this.encodeCoinbaseHeight(jobTemplate.blockData.height);
+        const extra = getCoinbaseTag(jobTemplate.blockData.height, blockHeightPrefix);
         const padding = Buffer.alloc(TOTAL_EXTRANONCE_SIZE_BYTES, 0);
 
         // Build the script with the extranonce placeholder at the very end.
