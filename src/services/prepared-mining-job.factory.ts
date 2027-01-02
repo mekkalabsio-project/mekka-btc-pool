@@ -38,6 +38,7 @@ export interface PreparedMiningJobCoinbase {
   witnessCommitmentHash: string;
   payoutSnapshotId?: string;
   payoutOutputs?: ReadonlyArray<Readonly<IBlockTemplatePayoutOutput>>;
+  payoutColdStart?: boolean;
 }
 
 export interface PreparedMiningJobBodyReference {
@@ -99,6 +100,7 @@ export function createPreparedMiningJob(
       witnessCommitmentHash,
       payoutSnapshotId: template.payoutSnapshotId,
       payoutOutputs: template.payoutOutputs?.map((output) => ({ ...output })),
+      payoutColdStart: template.payoutColdStart === true ? true : undefined,
     },
     body,
     jobType: template.jobType ?? 'full',

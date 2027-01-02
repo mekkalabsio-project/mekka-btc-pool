@@ -134,6 +134,7 @@ export class BitcoinRpcService implements OnModuleInit {
     private pendingPplnsSeedPrecompute: { template: IBlockTemplate; generation: number } | null = null;
     private pplnsSeedPrecomputeRunning = false;
     private lastPublishedTemplateSignature: string | null = null;
+    private lastPublishedPplnsWasColdStart = false;
     private lastPublishedTipKey: string | null = null;
     private lastPublishedCandidateHeight = -1;
     /** Atomically reserves the fastest forward height before any Redis await. */
@@ -287,7 +288,7 @@ export class BitcoinRpcService implements OnModuleInit {
             // Between new blocks we want refresh jobs with the latest transactions
             this.resetTemplateInterval$.pipe(
                 startWith(null),
-                switchMap(() =>interval(60000))
+                switchMap(() => interval(this.getPositiveIntegerEnv('TEMPLATE_REFRESH_INTERVAL_MS', 60000)))
             ).subscribe(() =>{
                 void this.getAndBroadcastLatestTemplate('periodic').catch(error => {
                     console.error(`Periodic block template refresh failed: ${error.message}`);
@@ -464,6 +465,27 @@ export class BitcoinRpcService implements OnModuleInit {
 
         const templateSignature = this.createTemplateSignature(blockTemplate);
         if (templateSignature === this.lastPublishedTemplateSignature) {
+            if (this.lastPublishedPplnsWasColdStart && this.hasConfiguredPplnsListeners()) {
+                this.queuePplnsTemplatePublication({
+                    blockTemplate,
+                    soloTemplate: {
+                        ...blockTemplate,
+                        payoutMode: 'solo',
+                        payoutSnapshotId: undefined,
+                        payoutOutputs: undefined,
+                        forceCleanJobs: false,
+                        jobType: 'full',
+                        notificationEventId: trace.eventId,
+                        sourceNotificationReceivedAtMs: trace.sourceNotificationReceivedAtMs,
+                        notificationPublishedAtMs: Date.now(),
+                    },
+                    tipHeight,
+                    forceCleanJobs: true,
+                    tipKey,
+                    templateSignature,
+                    trace,
+                });
+            }
             return;
         }
 
@@ -911,6 +933,35 @@ export class BitcoinRpcService implements OnModuleInit {
             });
             this.markTrace(trace, 'payout_snapshot_complete');
             if (payoutSnapshot == null) {
+                const coldStart = await this.payoutSnapshotService?.isColdStartWindow?.() === true;
+                if (!coldStart) {
+                    return;
+                }
+                if (this.lastPublishedTipKey !== tipKey
+                    || this.lastPublishedTemplateSignature !== templateSignature) {
+                    console.warn(`Discarding superseded PPLNS cold-start template for ${tipKey}`);
+                    return;
+                }
+                const coldStartTemplate: IBlockTemplate = {
+                    ...blockTemplate,
+                    payoutMode: 'pplns',
+                    payoutSnapshotId: undefined,
+                    payoutOutputs: undefined,
+                    payoutColdStart: true,
+                    forceCleanJobs,
+                    jobType: 'full',
+                    notificationEventId: `${trace.eventId}:pplns:coldstart`,
+                    sourceNotificationReceivedAtMs: trace.sourceNotificationReceivedAtMs,
+                    notificationPublishedAtMs: Date.now(),
+                };
+                this.lastPublishedPplnsWasColdStart = true;
+                legacyTemplate = coldStartTemplate;
+                await this.redisMessagingService.setBlockTemplate(tipHeight, coldStartTemplate);
+                this.markTrace(trace, 'pplns_template_stored');
+                await this.publishBlockTemplateUpdate(coldStartTemplate, `${trace.eventId}:pplns:coldstart`);
+                this.markTrace(trace, 'pplns_workers_notified');
+                this.queueTemplatePersistence(tipHeight, [soloTemplate, coldStartTemplate], trace);
+                this.logTrace(trace, coldStartTemplate);
                 return;
             }
             if (typeof payoutSnapshot.id !== 'string'
@@ -939,6 +990,7 @@ export class BitcoinRpcService implements OnModuleInit {
                 sourceNotificationReceivedAtMs: trace.sourceNotificationReceivedAtMs,
                 notificationPublishedAtMs: Date.now(),
             };
+            this.lastPublishedPplnsWasColdStart = false;
             legacyTemplate = pplnsTemplate;
             await this.redisMessagingService.setBlockTemplate(tipHeight, pplnsTemplate);
             this.markTrace(trace, 'pplns_template_stored');
@@ -2219,7 +2271,10 @@ export class BitcoinRpcService implements OnModuleInit {
             : configuredNetwork === 'testnet'
                 ? 'test'
                 : 'regtest';
-        if (coreChain !== expectedChain) {
+        const allowedBchTestChains = new Set(['test', 'test4', 'chip', 'chipnet', 'scalenet']);
+        const matchesChain = coreChain === expectedChain
+            || (isBch() && configuredNetwork === 'testnet' && allowedBchTestChains.has(String(coreChain)));
+        if (!matchesChain) {
             throw new Error(
                 `NETWORK=${configuredNetwork} does not match Bitcoin Core chain=${coreChain ?? 'unset'}`,
             );

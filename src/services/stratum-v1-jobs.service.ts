@@ -36,6 +36,7 @@ export interface IJobTemplate {
         notificationWorkerHandledAtMs?: number;
         payoutSnapshotId?: string;
         payoutOutputs?: AddressObject[];
+        payoutColdStart?: boolean;
         transactions?: IBlockTemplateTx[];
         bodyReference?: PreparedMiningJobBodyReference;
         sigoplimit?: number;
@@ -225,6 +226,7 @@ export class StratumV1JobsService {
                         notificationWorkerHandledAtMs,
                         payoutSnapshotId: prepared.coinbase.payoutSnapshotId,
                         payoutOutputs: prepared.coinbase.payoutOutputs?.map(output => ({ ...output })),
+                        payoutColdStart: prepared.coinbase.payoutColdStart,
                         transactions: rawTransactions,
                         bodyReference: prepared.body,
                         sigoplimit,
